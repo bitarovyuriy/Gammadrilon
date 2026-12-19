@@ -5,6 +5,18 @@ from threading import Event
 import gd_journal
 
 
+def test_non_object_json_lines_are_reported_broken(monkeypatch, tmp_path):
+    path = tmp_path / "journal.jsonl"
+    monkeypatch.setattr(gd_journal, "journal_path", lambda: path)
+    path.write_text('null\n42\n[]\n{"target":"valid"}\n', encoding="utf-8")
+
+    report = gd_journal.read_report()
+
+    assert report["broken"] == 3
+    assert report["total"] == 4
+    assert report["items"] == [{"target": "valid"}]
+
+
 def test_corrupt_utf8_line_is_reported_without_losing_valid_records(monkeypatch, tmp_path):
     path = tmp_path / "journal.jsonl"
     monkeypatch.setattr(gd_journal, "journal_path", lambda: path)

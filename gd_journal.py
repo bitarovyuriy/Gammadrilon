@@ -141,8 +141,11 @@ def read_report(n: int = 60) -> dict:
             continue
         total += 1
         try:
-            out.append(json.loads(line.decode("utf-8")))
-        except (UnicodeError, json.JSONDecodeError):
+            entry = json.loads(line.decode("utf-8"))
+            if not isinstance(entry, dict):
+                raise ValueError("journal entry must be an object")
+            out.append(entry)
+        except (UnicodeError, ValueError):
             broken += 1
     out.reverse()          # свежие сверху
     return {"items": out, "broken": broken, "total": total}
