@@ -92,7 +92,7 @@ def _key_code(name: str) -> int | None:
             return 0x70 + number - 1
     if len(name) == 1:
         char = name.upper()
-        if "A" <= char <= "Z" or "0" <= char <= "9":
+        if len(char) == 1 and ("A" <= char <= "Z" or "0" <= char <= "9"):
             return ord(char)
     return None
 

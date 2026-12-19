@@ -52,6 +52,10 @@ def test_parse_rejects_garbage_instead_of_silent_binding():
         assert gd_hotkeys.parse(bad) is None, bad
 
 
+def test_parse_rejects_unicode_character_expanding_when_uppercased():
+    assert gd_hotkeys.parse("ctrl+ß") is None
+
+
 def test_describe_roundtrip():
     assert gd_hotkeys.describe(gd_hotkeys.parse("ctrl+alt+z")) == "ctrl+alt+z"
     assert gd_hotkeys.describe(gd_hotkeys.parse("page up")) == "page up"
