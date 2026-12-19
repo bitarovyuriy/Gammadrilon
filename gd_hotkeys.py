@@ -86,7 +86,7 @@ def parse(spec: str) -> tuple[int, int] | None:
 def _key_code(name: str) -> int | None:
     if name in KEYS:
         return KEYS[name]
-    if name.startswith("f") and name[1:].isdigit():
+    if name.startswith("f") and len(name) <= 3 and name[1:].isascii() and name[1:].isdigit():
         number = int(name[1:])
         if 1 <= number <= 24:
             return 0x70 + number - 1
