@@ -115,7 +115,7 @@ def _trim(path: Path) -> None:
         if len(lines) > MAX_LINES:
             # обрезка атомарная: обрыв посреди неё не оставит пустой журнал
             gd_state.write_text_atomic(path, "".join(lines[-MAX_LINES:]))
-    except OSError:
+    except (OSError, UnicodeError):
         pass
 
 
@@ -130,7 +130,7 @@ def read_report(n: int = 60) -> dict:
     if not p.exists():
         return {"items": [], "broken": 0, "total": 0}
     try:
-        with p.open("r", encoding="utf-8") as f:
+        with p.open("rb") as f:
             lines = f.readlines()
     except OSError:
         return {"items": [], "broken": 0, "total": 0}
@@ -141,8 +141,8 @@ def read_report(n: int = 60) -> dict:
             continue
         total += 1
         try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
+            out.append(json.loads(line.decode("utf-8")))
+        except (UnicodeError, json.JSONDecodeError):
             broken += 1
     out.reverse()          # свежие сверху
     return {"items": out, "broken": broken, "total": total}
