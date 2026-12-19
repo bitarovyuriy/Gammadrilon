@@ -42,7 +42,7 @@ def write_text_atomic(path: str | Path, text: str) -> bool:
         with _REPLACE_LOCK:
             os.replace(tmp, path)
         return True
-    except OSError:
+    except (OSError, UnicodeError, ValueError):
         try:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)

@@ -5,6 +5,15 @@ from threading import Barrier, Event
 import gd_state
 
 
+def test_unencodable_json_does_not_replace_state_or_leave_temp_file(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text('{"old": true}', encoding="utf-8")
+
+    assert gd_state.write_json_atomic(path, {"value": "\ud800"}) is False
+    assert path.read_text(encoding="utf-8") == '{"old": true}'
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_simultaneous_writes_each_commit(monkeypatch, tmp_path):
     path = tmp_path / "state.json"
     both_ready = Barrier(2)
