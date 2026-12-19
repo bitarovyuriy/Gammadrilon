@@ -25,6 +25,7 @@ MAX_LINES = 800        # хвост, который держим на диске
 
 _last_error = ""       # причина последнего отказа записи ("" — запись прошла)
 _warned = False        # тост о мёртвом журнале — один раз за сессию
+_journal_lock = threading.Lock()
 
 
 def write_error() -> str:
@@ -58,12 +59,13 @@ def record(
         "reversible": bool(reversible),
     }
     try:
-        p = journal_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        _last_error = ""
-        _trim(p)
+        with _journal_lock:
+            p = journal_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            _last_error = ""
+            _trim(p)
     except OSError as exc:
         _last_error = f"{type(exc).__name__}: {exc}"
         _warn_dead_journal()
@@ -154,9 +156,10 @@ def clear() -> bool:
     """Очистить журнал. False — удалить не удалось (файл остался как был)."""
     global _last_error
     try:
-        p = journal_path()
-        if p.exists():
-            p.unlink()
+        with _journal_lock:
+            p = journal_path()
+            if p.exists():
+                p.unlink()
     except OSError as exc:
         _last_error = f"{type(exc).__name__}: {exc}"
         return False

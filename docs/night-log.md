@@ -12,3 +12,7 @@
 - `tools/a11y_check.py` — ок.
 
 Границы и план смены: `docs/roadmap-night.md`, `docs/night-brief.md`.
+
+## 03:32 — `4fa7526` — запись JSON с некорректным Unicode
+
+Одиночный суррогат в импортируемых данных вызывал UnicodeEncodeError и оставлял временный файл. `gd_state.py` возвращает отказ и очищает временный файл, исходный JSON не заменяется. Регрессия: `tests/test_state_concurrency.py`, до исправления падала с UnicodeEncodeError; после — 3 теста прошли. `ruff check .` и полный `pytest -q` — код 0.
