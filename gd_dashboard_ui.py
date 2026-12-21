@@ -501,8 +501,11 @@ class GpuLimitTile(Tile):
     PROFILES = (("quiet", "Тихий"), ("default", "Дефолт"), ("game", "Игровой"), ("max", "Макс"))
 
     _confirmed = ""
+    _pending: str | None = None
 
     def build(self) -> None:
+        self._confirmed = ""
+        self._pending = None
         self.value = QLabel(_dash())
         self.value.setObjectName("Value")
         self.line = QLabel(i18n.t("w.gpu_limit.hint"))
@@ -517,6 +520,8 @@ class GpuLimitTile(Tile):
 
     def _pick(self, profile: str) -> None:
         # профиль один: подсвечиваем выбранный и снимаем остальные
+        previous_pending = self._pending
+        self._pending = profile
         _select_only(self.chips, profile)
         page = self.board.ensure_page("tab.gpu")
         applied = False
@@ -528,17 +533,24 @@ class GpuLimitTile(Tile):
             applied = page.apply_profile(profile) is not False
         if not applied:
             # применить не удалось (нет страницы, занят драйвер, нет данных) —
-            # кнопка не должна гореть, будто профиль включён
-            _select_only(self.chips, self._confirmed or "")
+            # кнопка не должна гореть, будто профиль включён. Если первый запрос
+            # ещё в работе, возвращаем подсветку к нему, а не гасим всё.
+            if self._pending == profile:
+                self._pending = previous_pending
+            _select_only(self.chips, self._pending or self._confirmed or "")
             self.line.setText(i18n.t("Профиль не применён: видеокарта не ответила."))
 
     def _on_result(self, name: str, ok: bool) -> None:
         """Итог применения профиля со страницы GPU."""
+        if self._pending == name:
+            self._pending = None
         if ok:
             self._confirmed = name
-            return
-        _select_only(self.chips, self._confirmed or "")
-        self.line.setText(i18n.t("Профиль не применён: видеокарта не ответила."))
+        else:
+            self.line.setText(i18n.t("Профиль не применён: видеокарта не ответила."))
+        # результат пришёл — подсветка показывает подтверждённый профиль,
+        # даже если второй клик был отклонён, пока первый запрос был в работе
+        _select_only(self.chips, self._pending or self._confirmed or "")
 
     def update_metrics(self, snap: dict[str, Any]) -> None:
         gpu = snap.get("gpu")

@@ -12,6 +12,8 @@ argv winws.exe → кэш) и дальше включаем/выключаем w
 from __future__ import annotations
 
 import os
+import tempfile
+from pathlib import Path
 
 import gd_bg
 
@@ -706,16 +708,46 @@ class ZapretWidget(QWidget):
         self._set_status(i18n.t("Откатываю zapret…"))
         self._worker = gd_bg.submit(self._job_rollback, self._rollback_done, parent=self)
 
+    def _prepare_rollback(self) -> dict:
+        """Проверить и распаковать резервную копию до остановки обхода.
+
+        Ошибка архива не должна стоить работающего обхода: проверяем манифест,
+        наличие файла и пробную распаковку до остановки службы/winws.
+        """
+        manifest = upd.load_manifest()
+        if not manifest:
+            return {"ok": False, "error": i18n.t("нет резервной копии обновления")}
+        root = Path(str(manifest.get("root") or ""))
+        backup = Path(str(manifest.get("backup") or ""))
+        if not root.is_absolute() or not backup.is_absolute() or root == Path(root.anchor):
+            return {"ok": False, "error": "invalid rollback path"}
+        if not backup.is_file():
+            return {"ok": False, "error": i18n.t("резервная копия не найдена")}
+        if not root.parent.is_dir():
+            return {"ok": False, "error": i18n.t("папка установки недоступна")}
+        with tempfile.TemporaryDirectory(prefix="gd-rollback-") as temp:
+            ok, res = upd.extract_archive(backup, Path(temp) / "unpack")
+        if not ok:
+            return {"ok": False, "error": str(res)}
+        return {"ok": True, "manifest": manifest}
+
     def _job_rollback(self) -> dict:
         path = self._path()
+        prepared = self._prepare_rollback()
+        if not prepared.get("ok"):
+            return {"ok": False, "error": prepared.get("error")}
         snap = gd_zapret.snapshot(path)
         svc = snap.get("service_zapret") == "RUNNING"
         ours = snap.get("ours") or {}
         client = self._ensure()
+        stopped = {"ok": True}
         if svc:
-            client.call({"cmd": "zapret_service", "op": "stop"}, timeout=90)
+            stopped = client.call({"cmd": "zapret_service", "op": "stop"}, timeout=90)
         elif ours.get("pid"):
-            client.call({"cmd": "zapret_stop", "pid": ours["pid"]}, timeout=40)
+            stopped = client.call({"cmd": "zapret_stop", "pid": ours["pid"]}, timeout=40)
+        if not (stopped or {}).get("ok"):
+            return {"ok": False, "error": i18n.t(
+                "остановка: {v0}", v0=(stopped or {}).get("error") or "?")}
         res = client.call({"cmd": "zapret_update", "op": "rollback"}, timeout=300)
         # Обход уже остановлен: вернуть прежний запуск нужно при любом исходе,
         # иначе неудачная замена оставляет человека без обхода вовсе.
@@ -1809,7 +1841,7 @@ class ZapretWidget(QWidget):
         if self._snap.get("service_zapret") == "RUNNING" and not self._snap.get("ours"):
             self._set_status(i18n.t("GameFilter: {v0} — перезапускаю службу…", v0=msg))
             self._worker = gd_bg.submit(
-                lambda: self._job_service("restart", self._path(), None),
+                lambda: self._job_service("restart", path, None),
                 self._service_done, parent=self)
             self._poll.trigger()
             self._render()

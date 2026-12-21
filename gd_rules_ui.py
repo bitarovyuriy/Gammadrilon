@@ -216,7 +216,7 @@ class RulesWidget(QWidget):
         hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         root.addWidget(self.table, 3)
 
-        self.empty_hint = QLabel(i18n.t("Правил пока нет — нажми «Добавить…»"))
+        self.empty_hint = QLabel(i18n.t("Правил пока нет — нажмите «Добавить…»"))
         self.empty_hint.setObjectName("Hint")
         root.addWidget(self.empty_hint)
 

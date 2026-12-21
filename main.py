@@ -5424,19 +5424,18 @@ class MainWindow(QMainWindow):
             return
         ddc, monitor, level = result
         self._ddc = ddc
-        if monitor is None or level is None:
+        if monitor is None:
             self._ddc_failed(ddc.problem)
             return
         self._fill_ddc_pick(ddc)
         # сохранённый монитор главнее «первого найденного»: иначе в списке стоит
         # второй экран, а ползунок правит первый
         picked = self._picked_ddc_monitor(ddc)
-        if picked is not None and picked is not monitor:
-            self._ddc_monitor = picked
-            self.ddc_slider.setEnabled(False)
-            self.bind_text(self.ddc_hint, i18n.t("читаем яркость…"))
-            gd_bg.submit(lambda: (picked, picked.brightness()),
-                         self._ddc_level_read, parent=self)
+        if picked is None:
+            self._ddc_failed(ddc.problem)
+            return
+        if picked is not monitor or level is None:
+            self._activate_ddc_monitor(picked)
             return
         self._ddc_monitor = monitor
         self._ddc_last_ok = int(level)
@@ -5451,24 +5450,39 @@ class MainWindow(QMainWindow):
         else:
             self.bind_text(self.ddc_hint, "яркость самой матрицы по DDC/CI")
 
+    def _activate_ddc_monitor(self, monitor) -> None:
+        """Выбрать монитор и прочитать его яркость в фоне (единый путь)."""
+        self._ddc_monitor = monitor
+        self._ddc_pending = None
+        self.ddc_slider.setEnabled(False)
+        self.bind_text(self.ddc_hint, i18n.t("читаем яркость…"))
+        gd_bg.submit(lambda: (monitor, monitor.brightness()),
+                     self._ddc_level_read, parent=self)
+
     def _fill_ddc_pick(self, ddc) -> None:
         """Заполнить выбор монитора: только те, что реально умеют яркость.
 
         Один монитор — список прячем: выбирать нечего.
         """
         usable = usable_monitors(ddc)
+        # сигналы молчат на всю пересборку, включая восстановление сохранённого
+        # индекса: иначе setCurrentIndex звал бы обработчик выбора пользователя
+        # и запускал второе чтение яркости
         self.ddc_pick.blockSignals(True)
-        self.ddc_pick.clear()
-        for monitor in usable:
-            self.ddc_pick.addItem(monitor.description or i18n.t("Монитор {v0}", v0=len(usable)))
-        self.ddc_pick.blockSignals(False)
-        if len(usable) > 1:
-            saved = int((self.config.get("settings") or {}).get("ddc_monitor") or 0)
-            index = saved if 0 <= saved < len(usable) else 0
-            self.ddc_pick.setCurrentIndex(index)
-            self.ddc_pick.setVisible(True)
-        else:
-            self.ddc_pick.setVisible(False)
+        try:
+            self.ddc_pick.clear()
+            for monitor in usable:
+                self.ddc_pick.addItem(
+                    monitor.description or i18n.t("Монитор {v0}", v0=len(usable)))
+            if len(usable) > 1:
+                saved = int((self.config.get("settings") or {}).get("ddc_monitor") or 0)
+                index = saved if 0 <= saved < len(usable) else 0
+                self.ddc_pick.setCurrentIndex(index)
+                self.ddc_pick.setVisible(True)
+            else:
+                self.ddc_pick.setVisible(False)
+        finally:
+            self.ddc_pick.blockSignals(False)
 
     def _picked_ddc_monitor(self, ddc):
         """Монитор, выбранный в списке (или единственный доступный)."""
@@ -5487,12 +5501,7 @@ class MainWindow(QMainWindow):
             return
         self.config.setdefault("settings", {})["ddc_monitor"] = int(index)
         self._save_config()
-        monitor = monitors[int(index)]
-        self._ddc_monitor = monitor
-        self._ddc_pending = None
-        self.ddc_slider.setEnabled(False)
-        self.bind_text(self.ddc_hint, "читаем яркость…")
-        gd_bg.submit(lambda: (monitor, monitor.brightness()), self._ddc_level_read, parent=self)
+        self._activate_ddc_monitor(monitors[int(index)])
 
     def _ddc_level_read(self, result) -> None:
         if not isinstance(result, tuple) or len(result) != 2:

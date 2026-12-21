@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import threading
 import time
 from collections import deque
+from ctypes import wintypes as wt
 from multiprocessing.connection import Client, Listener
 
 import gd_helper
@@ -63,6 +65,237 @@ _TURBO_TIP = (
 
 
 # --------------------------------------------------------------------------
+# проверка владельца сервера named pipe
+# --------------------------------------------------------------------------
+#
+# Канал питания носит фиксированное имя, поэтому процесс, занявший его раньше
+# компаньона, мог бы представиться сервером. Перед первым запросом клиент
+# проверяет через Windows API, что сервер — процесс нашего приложения из того
+# же сеанса Windows и от того же пользователя. При любой ошибке проверки
+# подключение отклоняется: лучше остаться без компаньона, чем доверять чужому.
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_QUERY_INFORMATION = 0x0400
+TOKEN_QUERY = 0x0008
+_TOKEN_USER_CLASS = 1
+_IMAGE_BUFFER_CHARS = 32768
+
+
+class _ServerCheckError(Exception):
+    """Проверка сервера канала не прошла; текст исключения — для пользователя."""
+
+
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wt.DWORD)]
+
+
+class _TOKEN_USER(ctypes.Structure):
+    _fields_ = [("User", _SID_AND_ATTRIBUTES)]
+
+
+def _bind_winapi(lib, name, argtypes, restype):
+    """Привязать прототип функции, если она есть в этой версии Windows."""
+    fn = getattr(lib, name, None) if lib is not None else None
+    if fn is not None:
+        fn.argtypes = argtypes
+        fn.restype = restype
+
+
+if os.name == "nt":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+else:  # pragma: no cover — приложение только для Windows
+    _kernel32 = None
+    _advapi32 = None
+
+_bind_winapi(_kernel32, "GetNamedPipeServerProcessId",
+             [wt.HANDLE, ctypes.POINTER(wt.DWORD)], wt.BOOL)
+_bind_winapi(_kernel32, "ProcessIdToSessionId",
+             [wt.DWORD, ctypes.POINTER(wt.DWORD)], wt.BOOL)
+_bind_winapi(_kernel32, "OpenProcess",
+             [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE)
+_bind_winapi(_kernel32, "CloseHandle", [wt.HANDLE], wt.BOOL)
+_bind_winapi(_kernel32, "QueryFullProcessImageNameW",
+             [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)], wt.BOOL)
+_bind_winapi(_advapi32, "OpenProcessToken",
+             [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)], wt.BOOL)
+_bind_winapi(_advapi32, "GetTokenInformation",
+             [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
+              ctypes.POINTER(wt.DWORD)], wt.BOOL)
+
+
+def _winapi(lib, name: str):
+    fn = getattr(lib, name, None) if lib is not None else None
+    if fn is None:
+        raise _ServerCheckError(i18n.t(
+            "система не поддерживает проверку владельца канала питания ({v0})", v0=name))
+    return fn
+
+
+def _close_handle(handle) -> None:
+    close = getattr(_kernel32, "CloseHandle", None) if _kernel32 is not None else None
+    if close is not None and handle:
+        close(handle)
+
+
+def _pipe_handle(conn) -> int:
+    try:
+        handle = int(conn.fileno())
+    except (AttributeError, TypeError, ValueError, OSError) as exc:
+        raise _ServerCheckError(i18n.t("не удалось получить дескриптор канала питания")) from exc
+    if handle <= 0:
+        raise _ServerCheckError(i18n.t("не удалось получить дескриптор канала питания"))
+    return handle
+
+
+def _pipe_server_pid(handle: int) -> int:
+    api = _winapi(_kernel32, "GetNamedPipeServerProcessId")
+    pid = wt.DWORD(0)
+    if not api(handle, ctypes.byref(pid)):
+        raise _ServerCheckError(i18n.t(
+            "не удалось определить процесс сервера канала питания (код {v0})",
+            v0=ctypes.get_last_error()))
+    if not pid.value:
+        raise _ServerCheckError(i18n.t("сервер канала питания не назвал свой процесс"))
+    return int(pid.value)
+
+
+def _process_session(pid: int) -> int:
+    api = _winapi(_kernel32, "ProcessIdToSessionId")
+    session = wt.DWORD(0)
+    if not api(int(pid), ctypes.byref(session)):
+        raise _ServerCheckError(i18n.t(
+            "не удалось определить сеанс Windows процесса (код {v0})",
+            v0=ctypes.get_last_error()))
+    return int(session.value)
+
+
+def _open_process(pid: int):
+    api = _winapi(_kernel32, "OpenProcess")
+    for access in (PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_QUERY_INFORMATION):
+        handle = api(access, False, int(pid))
+        if handle:
+            return handle
+    raise _ServerCheckError(i18n.t(
+        "нет доступа к процессу сервера канала питания (код {v0})",
+        v0=ctypes.get_last_error()))
+
+
+def _token_sid(token) -> bytes:
+    api = _winapi(_advapi32, "GetTokenInformation")
+    size = wt.DWORD(0)
+    api(token, _TOKEN_USER_CLASS, None, 0, ctypes.byref(size))
+    if not size.value:
+        raise _ServerCheckError(i18n.t(
+            "не удалось прочитать владельца токена (код {v0})",
+            v0=ctypes.get_last_error()))
+    buf = ctypes.create_string_buffer(size.value)
+    if not api(token, _TOKEN_USER_CLASS, buf, size, ctypes.byref(size)):
+        raise _ServerCheckError(i18n.t(
+            "не удалось прочитать владельца токена (код {v0})",
+            v0=ctypes.get_last_error()))
+    user = _TOKEN_USER.from_buffer(buf)
+    if not user.User.Sid:
+        raise _ServerCheckError(i18n.t("в токене процесса нет идентификатора пользователя"))
+    header = ctypes.string_at(user.User.Sid, 2)
+    length = 8 + 4 * header[1]
+    sid = ctypes.string_at(user.User.Sid, length)
+    if not sid:
+        raise _ServerCheckError(i18n.t("не удалось разобрать идентификатор пользователя"))
+    return sid
+
+
+def _process_user_sid(pid: int) -> bytes:
+    process = _open_process(pid)
+    try:
+        open_token = _winapi(_advapi32, "OpenProcessToken")
+        token = wt.HANDLE()
+        if not open_token(process, TOKEN_QUERY, ctypes.byref(token)):
+            raise _ServerCheckError(i18n.t(
+                "не удалось открыть токен сервера канала питания (код {v0})",
+                v0=ctypes.get_last_error()))
+        try:
+            return _token_sid(token)
+        finally:
+            _close_handle(token)
+    finally:
+        _close_handle(process)
+
+
+def _process_image(pid: int) -> str:
+    api = _winapi(_kernel32, "QueryFullProcessImageNameW")
+    process = _open_process(pid)
+    try:
+        size = wt.DWORD(_IMAGE_BUFFER_CHARS)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not api(process, 0, buf, ctypes.byref(size)):
+            raise _ServerCheckError(i18n.t(
+                "не удалось определить исполняемый файл сервера канала (код {v0})",
+                v0=ctypes.get_last_error()))
+        if not buf.value:
+            raise _ServerCheckError(i18n.t("сервер канала не сообщил свой исполняемый файл"))
+        return buf.value
+    finally:
+        _close_handle(process)
+
+
+def _expected_server_images() -> set[str]:
+    """Образы, которыми может быть процесс-компаньон питания.
+
+    В собранном приложении компаньон — тот же exe. В dev-режиме это Python
+    рядом с приложением: ``sys.executable`` может указывать на launcher
+    виртуального окружения, а фактический образ процесса — базовый python.exe
+    или pythonw.exe из того же каталога.
+    """
+    if getattr(sys, "frozen", False):
+        candidates = {sys.executable}
+    else:
+        candidates = {sys.executable, gd_proc.python_exe()}
+        base = getattr(sys, "_base_executable", "") or ""
+        if base:
+            candidates.add(base)
+            folder = os.path.dirname(base)
+            candidates.add(os.path.join(folder, "python.exe"))
+            candidates.add(os.path.join(folder, "pythonw.exe"))
+    return {os.path.normcase(os.path.abspath(path)) for path in candidates if path}
+
+
+def _check_pipe_server(conn) -> None:
+    handle = _pipe_handle(conn)
+    server_pid = _pipe_server_pid(handle)
+    own_pid = os.getpid()
+    if server_pid == own_pid:
+        raise _ServerCheckError(i18n.t(
+            "канал питания обслуживает этот же процесс — это не компаньон"))
+    if _process_session(server_pid) != _process_session(own_pid):
+        raise _ServerCheckError(i18n.t(
+            "сервер канала питания работает в другой сессии Windows"))
+    if _process_user_sid(server_pid) != _process_user_sid(own_pid):
+        raise _ServerCheckError(i18n.t(
+            "сервер канала питания запущен от другого пользователя"))
+    image = os.path.normcase(os.path.abspath(_process_image(server_pid)))
+    if image not in _expected_server_images():
+        raise _ServerCheckError(i18n.t(
+            "канал питания занят посторонним процессом — подключение отклонено"))
+
+
+def verify_pipe_server(conn) -> str | None:
+    """Проверить, что сервер канала — наш компаньон из той же сессии.
+
+    Возвращает ``None`` для своего сервера или текст причины отказа. Любая
+    ошибка Windows API считается отказом: подключение к непроверенному каналу
+    опаснее, чем отсутствие компаньона.
+    """
+    try:
+        _check_pipe_server(conn)
+    except _ServerCheckError as exc:
+        return str(exc)
+    except Exception:  # noqa: BLE001 — проверка не должна ронять окно
+        return i18n.t("не удалось проверить владельца сервера канала питания")
+    return None
+
+
+# --------------------------------------------------------------------------
 # клиент компаньона
 # --------------------------------------------------------------------------
 
@@ -74,6 +307,8 @@ class PowerClient:
         self._proc = None
         self._closing = threading.Event()
         self._was_connected = False
+        # причина последнего отказа проверки сервера канала (для сообщения в UI)
+        self._pipe_error: str | None = None
         # Один запрос — один ответ, и всё это на одном соединении. Из окна
         # запросы идут из разных фоновых потоков (применение профиля и опрос
         # статуса каждые 5 с), и без замка ответы доставались не тем, кто
@@ -88,10 +323,23 @@ class PowerClient:
 
     def _connect_locked(self) -> bool:
         if self._conn is None:
+            self._pipe_error = None
             try:
-                self._conn = Client(address=self.pipe)
+                conn = Client(address=self.pipe)
             except OSError:
                 return False
+            # Сначала убеждаемся, что на том конце — наш компаньон, и только
+            # потом отдаём ему команды: имя канала фиксированное и его мог
+            # занять посторонний процесс.
+            problem = verify_pipe_server(conn)
+            if problem is not None:
+                self._pipe_error = problem
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                return False
+            self._conn = conn
             self._was_connected = True
             if self._proc is not None and self._proc.poll() is not None:
                 self._proc = None
@@ -137,7 +385,7 @@ class PowerClient:
             if self._closing.is_set():
                 return {"ok": False, "error": i18n.t("компаньон завершает работу")}
             if not self._connect_locked():
-                return {"ok": False, "error": i18n.t("компаньон не запущен")}
+                return {"ok": False, "error": self._pipe_error or i18n.t("компаньон не запущен")}
             return self._request_locked(obj, timeout)
 
     def call(self, obj: dict, timeout: float = 10.0) -> dict:
@@ -145,7 +393,7 @@ class PowerClient:
             if self._closing.is_set():
                 return {"ok": False, "error": i18n.t("компаньон завершает работу")}
             if not self._ensure_locked():
-                return {"ok": False, "error": i18n.t("компаньон не запустился")}
+                return {"ok": False, "error": self._pipe_error or i18n.t("компаньон не запустился")}
             return self._request_locked(obj, timeout)
 
     def _request_locked(self, obj: dict, timeout: float | None) -> dict:
@@ -214,7 +462,7 @@ class PowerClient:
             except OSError:
                 if self._connect_locked():
                     return self._request_locked({"cmd": "clean_clones"}, 10.0)
-                return {"ok": False, "error": i18n.t("связь с компаньоном потеряна")}
+                return {"ok": False, "error": self._pipe_error or i18n.t("связь с компаньоном потеряна")}
             with guard:
                 return {"ok": True, "data": gd_power.cleanup_clones()}
 
@@ -229,7 +477,7 @@ class PowerClient:
                         report = self._recover_without_service_locked()
                         if report is not None:
                             return {"ok": report["ok"], "data": report, "error": report["note"]}
-                    return {"ok": False, "error": i18n.t("связь с компаньоном потеряна")}
+                    return {"ok": False, "error": self._pipe_error or i18n.t("связь с компаньоном потеряна")}
             try:
                 return self._request_locked({"cmd": "shutdown", "restore": restore}, timeout=None)
             finally:

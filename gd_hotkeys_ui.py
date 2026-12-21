@@ -176,13 +176,13 @@ class HotkeysPanel(QWidget):
     # -- действия ------------------------------------------------------------
     def _clear(self, key: str):
         self._fields[key].clear()
-        self._status(i18n.t("Сочетание убрано — не забудь сохранить."), ok=True)
+        self._status(i18n.t("Сочетание убрано — не забудьте сохранить."), ok=True)
 
     def _restore_defaults(self):
         for key, value in DEFAULTS.items():
             if key in self._fields:
                 self._fields[key].setText(value)
-        self._status(i18n.t("Вернул умолчания — нажми «Сохранить и применить»."))
+        self._status(i18n.t("Вернул умолчания — нажмите «Сохранить и применить»."))
 
     def _validate(self) -> tuple[bool, str]:
         """Проверить каждое непустое сочетание до записи в конфиг."""
@@ -211,16 +211,28 @@ class HotkeysPanel(QWidget):
             return
 
         values = {key: self._fields[key].text().strip() for key, _ in ACTIONS}
-        self._settings()["hotkeys"] = values
+        settings = self._settings()
+        had_hotkeys = "hotkeys" in settings
+        previous = settings.get("hotkeys")
+        settings["hotkeys"] = values
+
+        def rollback():
+            # save_settings() пишет тот же config: при отказе возвращаем как было
+            if had_hotkeys:
+                settings["hotkeys"] = previous
+            else:
+                settings.pop("hotkeys", None)
 
         if callable(self._save_fn):
             try:
                 saved = self._save_fn()
             except Exception as exc:  # noqa: BLE001
+                rollback()
                 self._status(i18n.t("Не удалось сохранить настройки: {v0}", v0=exc), ok=False)
                 return
             if saved is False:
                 # MainWindow.save_settings() возвращает False, когда файл не записался
+                rollback()
                 self._status(
                     i18n.t("Настройки не сохранены: файл настроек недоступен для записи. "
                            "После перезапуска сочетания вернутся к прежним."),

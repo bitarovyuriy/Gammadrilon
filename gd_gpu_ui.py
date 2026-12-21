@@ -478,36 +478,46 @@ class GpuWidget(QWidget):
             if not info["stale"]:
                 self._gpu_warn.setVisible(False)
         self._state = st
-        self.lbl_gpu.setText(st["name"])
-        self.lbl_temp.setText(f"{st['temp']:.0f} °C" if st["temp"] is not None else "—")
-        self.lbl_clk.setText(i18n.t("{v0:.0f} МГц", v0=st['clock']) if st["clock"] is not None else "—")
+        self.lbl_gpu.setText(st.get("name") or "")
+        temp = st.get("temp")
+        self.lbl_temp.setText(f"{temp:.0f} °C" if temp is not None else "—")
+        clock = st.get("clock")
+        self.lbl_clk.setText(i18n.t("{v0:.0f} МГц", v0=clock) if clock is not None else "—")
         # границы мощности не всегда приходят вместе с текущей: NVML и разбор
         # nvidia-smi допускают None, и f-строка с :.0f падала бы на каждом тике
-        if st["pl"] is None:
+        pl = st.get("pl")
+        pl_max = st.get("pl_max")
+        if pl is None:
             self.lbl_pl.setText("—")
-        elif st.get("pl_max") is None:
-            self.lbl_pl.setText(i18n.t("{v0:.0f} Вт", v0=st["pl"]))
+        elif pl_max is None:
+            self.lbl_pl.setText(i18n.t("{v0:.0f} Вт", v0=pl))
         else:
-            self.lbl_pl.setText(i18n.t("{v0:.0f}/{v1:.0f} Вт", v0=st["pl"], v1=st["pl_max"]))
-        self.lbl_util.setText(f"{st['util']:.0f} %" if st["util"] is not None else "—")
+            self.lbl_pl.setText(i18n.t("{v0:.0f}/{v1:.0f} Вт", v0=pl, v1=pl_max))
+        util = st.get("util")
+        self.lbl_util.setText(f"{util:.0f} %" if util is not None else "—")
         mem = ""
-        if st["clock_mem"]:
-            mem = i18n.t("память {v0:.0f} МГц", v0=st['clock_mem'])
-        if st["mem_used"] and st["mem_total"]:
-            mem += ("  ·  " if mem else "") + i18n.t("VRAM {v0:.1f}/{v1:.1f} ГБ", v0=st['mem_used'] / 1024, v1=st['mem_total'] / 1024)
+        clock_mem = st.get("clock_mem")
+        if clock_mem:
+            mem = i18n.t("память {v0:.0f} МГц", v0=clock_mem)
+        mem_used, mem_total = st.get("mem_used"), st.get("mem_total")
+        if mem_used and mem_total:
+            mem += ("  ·  " if mem else "") + i18n.t("VRAM {v0:.1f}/{v1:.1f} ГБ",
+                                                      v0=mem_used / 1024,
+                                                      v1=mem_total / 1024)
         self.lbl_mem.setText(mem or "—")
 
-        if st["pl_min"] is not None and st["pl_max"] is not None:
+        pl_min = st.get("pl_min")
+        if pl_min is not None and pl_max is not None:
             self.sl_pl.blockSignals(True)   # смена диапазона — не действие пользователя
-            self.sl_pl.setRange(int(st["pl_min"]), int(st["pl_max"]))
+            self.sl_pl.setRange(int(pl_min), int(pl_max))
             self.sl_pl.blockSignals(False)
         # Слайдер переписываем, только когда он показывает состояние карты, а не
         # цель пользователя: иначе тик раз в секунду возвращал «ползунок на 300»
         # (живой разбор 12.10.2026) — сдвинутое значение не доживало до «Применить».
         if (not self._pl_dirty and not self.sl_pl.isSliderDown()
-                and st["pl"] is not None):
+                and pl is not None):
             self.sl_pl.blockSignals(True)
-            self.sl_pl.setValue(int(st["pl"]))
+            self.sl_pl.setValue(int(pl))
             self.sl_pl.blockSignals(False)
         self.lbl_pl_val.setText(i18n.t("{v0} Вт", v0=self.sl_pl.value()))
         self._update_range_label()
@@ -528,10 +538,13 @@ class GpuWidget(QWidget):
         if cur is not None:
             parts.append(i18n.t("сейчас {v3:.0f} Вт", v3=cur))
         self.lbl_range.setText(" · ".join(parts) if parts else "")
-        # без границ ползунок бесполезен: не обещаем управление, которого нет
+        # без границ ползунок и профили бесполезны: не обещаем управление,
+        # которого нет (номинал может отсутствовать отдельно от границ)
         has_range = lo is not None and hi is not None
         self.sl_pl.setEnabled(has_range)
         self.btn_apply.setEnabled(has_range)
+        for button in getattr(self, "profile_btns", {}).values():
+            button.setEnabled(has_range)
 
     def _on_slider(self, value):
         """Сдвиг слайдера — цель пользователя, а не состояние карты.
@@ -585,7 +598,9 @@ class GpuWidget(QWidget):
         self._apply_profile_state(st, name)
 
     def _apply_profile_state(self, st, name) -> bool:
-        target = gd_gpu.profile_target(st, name)
+        # границы — отдельная возможность драйвера: без обеих профиль не считаем
+        target = (gd_gpu.profile_target(st, name)
+                  if st.get("pl_min") is not None and st.get("pl_max") is not None else {})
         pl = target.get("pl")
         if pl is None:
             self._set_status(i18n.t("Драйвер не сообщил границы лимита: профиль не применён."),

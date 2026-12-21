@@ -206,6 +206,7 @@ def test_switching_ddc_discards_previous_monitor_pending(monkeypatch):
                 ddc_slider=NS(setEnabled=Mock()), ddc_hint=object(), bind_text=Mock(), _ddc_level_read=Mock())
     window._ddc_applied = Mock()
     window._ddc_apply = lambda: main.MainWindow._ddc_apply(window)
+    window._activate_ddc_monitor = lambda m: main.MainWindow._activate_ddc_monitor(window, m)
     main.MainWindow.on_ddc_monitor_picked(window, 1)
     main.MainWindow._ddc_applied(window, (old, 20, True))
     assert len(jobs) == 1, "выбор монитора не переносит на него старую цель"

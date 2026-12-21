@@ -455,16 +455,13 @@ class UtilsWidget(QWidget):
         правил: держать это в конструкторе значит задерживать открытие «Утилит»
         на всё, что человек, может быть, и не откроет.
         """
-        try:
-            title = self._tabs.tabText(index)
-        except Exception:  # noqa: BLE001
+        names = {v: k for k, v in self.SECTION_INDEX.items()}
+        key = names.get(index)
+        if key is None:
             return
-        for key, title_key in (("games", "Игры"), ("rules", "Правила"), ("keys", "Клавиши")):
-            if self._lazy_built.get(key) or title != i18n.t(title_key):
-                continue
+        if key in ("games", "rules", "keys") and not self._lazy_built.get(key):
             self._lazy_built[key] = True
             self._build_section(key)
-            break
         # прежний раздел закрываем, новый — открываем: у CS2 от этого зависит
         # таймер слежения за игрой, у правил — чтение журнала
         previous = getattr(self, "_last_section", -1)
