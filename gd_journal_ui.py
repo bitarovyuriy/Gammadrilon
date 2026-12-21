@@ -34,6 +34,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import gd_journal  # noqa: E402
+import gd_dialog  # noqa: E402
 import gd_theme as th  # noqa: E402
 import gd_i18n as i18n  # noqa: E402
 
@@ -108,7 +109,10 @@ class JournalDialog(QDialog):
     def reload(self):
         self.list.clear()
         report = gd_journal.read_report(200)
-        items = report["items"]
+        # read_report уже отбрасывает не-объекты; фильтр здесь — страховка от
+        # мусора в чужом/подменённом ответе: одна битая запись не должна
+        # ломать отрисовку всего списка
+        items = [e for e in report["items"] if isinstance(e, dict)]
         for e in items:
             it = QListWidgetItem(gd_journal.human(e))
             it.setToolTip(
@@ -121,6 +125,7 @@ class JournalDialog(QDialog):
         self.list.setVisible(bool(items))
 
         ok, err = gd_journal.probe()
+        self._probe_ok = ok
         if not ok:
             self._show_note(i18n.t(
                 "Журнал недоступен для записи: {v0}. Новые изменения в него не попадут.",
@@ -166,10 +171,19 @@ class JournalDialog(QDialog):
         menu.exec_(self.list.viewport().mapToGlobal(pos))
 
     def _clear(self):
+        if not gd_dialog.confirm(
+            self,
+            i18n.t("Очистить журнал"),
+            i18n.t("Удалить все записи журнала?"),
+            confirm_text=i18n.t("Очистить"),
+            destructive=True,
+        ):
+            return
         cleared = gd_journal.clear()
         self.reload()
-        if cleared:
-            self._show_note(i18n.t("Журнал очищен."), ok=True)
-        else:
+        if not cleared:
             self._show_note(i18n.t("не удалось очистить журнал: {v0}",
                                    v0=gd_journal.write_error()), ok=False)
+        elif self._probe_ok:
+            self._show_note(i18n.t("Журнал очищен."), ok=True)
+        # иначе reload() уже показал предупреждение probe() — не прячем его

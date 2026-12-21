@@ -25,6 +25,7 @@ import gd_paths
 import gd_state
 
 import json
+import math
 import time
 from datetime import datetime
 from pathlib import Path
@@ -92,6 +93,59 @@ def log_path() -> Path:
     return _base_dir() / "rules_log.jsonl"
 
 
+def _valid_load_below(value) -> bool:
+    """Условие по загрузке: None или конечное число (не bool и не строка)."""
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(float(value))
+
+
+def valid_rule(rule: object) -> bool:
+    """Проверить форму правила, не доверяя вложенным полям из файла.
+
+    Повреждённое правило (trigger-список, condition не-словарь, load_below строкой,
+    action не-словарь) раньше роняло таблицу и таймер — такие записи отбрасываем.
+    """
+    if not isinstance(rule, dict):
+        return False
+    trigger = rule.get("trigger")
+    if not isinstance(trigger, dict):
+        return False
+    ttype = trigger.get("type")
+    if ttype not in TRIGGER_TYPES:
+        return False
+    if ttype == "process_start":
+        process = trigger.get("process")
+        if process is not None and not isinstance(process, str):
+            return False
+    elif ttype == "schedule":
+        at = trigger.get("at")
+        if at is not None and not isinstance(at, str):
+            return False
+    condition = rule.get("condition")
+    if condition is None:
+        condition = {}
+    if not isinstance(condition, dict) or not _valid_load_below(condition.get("load_below")):
+        return False
+    action = rule.get("action")
+    if not isinstance(action, dict):
+        return False
+    kind = action.get("kind")
+    if not isinstance(kind, str) or not kind:
+        return False
+    return True
+
+
+def filter_rules(rules: list) -> tuple[list[dict], int]:
+    """Оставить годные правила и посчитать, сколько записей отброшено."""
+    if not isinstance(rules, list):
+        return [], 0
+    valid = [rule for rule in rules if valid_rule(rule)]
+    return valid, len(rules) - len(valid)
+
+
 def load_rules() -> list[dict]:
     """Прочитать правила. Повреждённый файл не затирается: остаётся копия .bak.
 
@@ -101,22 +155,27 @@ def load_rules() -> list[dict]:
     """
     global RECOVERY
     data, recovery = gd_state.read_json_with_recovery(rules_path(), expected_type=list)
-    if recovery:
-        RECOVERY = recovery
+    # чистое чтение (или отсутствие файла) снимает прежнюю пометку о повреждении
+    RECOVERY = recovery
     if data is None:
         return []
-    # мусорная запись (строка, число) раньше роняла таблицу и движок — отбрасываем
-    return [r for r in data if isinstance(r, dict)]
+    # мусорные записи и повреждённые вложенные поля раньше роняли таблицу и движок
+    rules, _dropped = filter_rules(data)
+    return rules
 
 
 def save_rules(rules: list[dict]) -> bool:
     """Сохранить правила атомарно. False — не получилось (вызывающий скажет)."""
+    global RECOVERY
     p = rules_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         return False
-    return gd_state.write_json_atomic(p, rules)
+    ok = gd_state.write_json_atomic(p, rules)
+    if ok:
+        RECOVERY = ""
+    return ok
 
 
 def recovery_note() -> str:
@@ -142,7 +201,11 @@ def new_rule() -> dict:
 
 def describe(rule: dict) -> tuple[str, str, str]:
     """(триггер, условие, действие) — человекочитаемо для таблицы."""
-    t = rule.get("trigger") or {}
+    if not isinstance(rule, dict):
+        return "—", "—", "—"
+    t = rule.get("trigger")
+    if not isinstance(t, dict):
+        t = {}
     ttype = t.get("type")
     if ttype == "process_start":
         trig = i18n.t("Запуск «{v0}»", v0=t.get('process') or '—')
@@ -153,20 +216,27 @@ def describe(rule: dict) -> tuple[str, str, str]:
     else:
         trig = "—"
 
-    c = rule.get("condition") or {}
+    c = rule.get("condition")
+    if not isinstance(c, dict):
+        c = {}
     lb = c.get("load_below")
-    cond = i18n.t("CPU-загрузка < {v0}%", v0=lb) if lb is not None else i18n.t("без условий")
+    cond = (i18n.t("CPU-загрузка < {v0}%", v0=lb)
+            if _valid_load_below(lb) and lb is not None else i18n.t("без условий"))
 
-    a = rule.get("action") or {}
+    a = rule.get("action")
+    if not isinstance(a, dict):
+        a = {}
     kind = a.get("kind")
+    if not isinstance(kind, str):
+        kind = None
     if kind == "cpu_profile":
-        label = dict(CPU_PROFILES).get(a.get("profile"), a.get("profile"))
+        label = dict(CPU_PROFILES).get(a.get("profile"), a.get("profile")) if isinstance(a.get("profile"), str) else "—"
         act = i18n.t("Профиль CPU: {v0}", v0=label)
     elif kind == "gpu_profile":
-        label = dict(GPU_PROFILES).get(a.get("profile"), a.get("profile"))
+        label = dict(GPU_PROFILES).get(a.get("profile"), a.get("profile")) if isinstance(a.get("profile"), str) else "—"
         act = i18n.t("Профиль GPU: {v0}", v0=label)
     elif kind == "set_dns":
-        label = dict(DNS_PROFILES).get(a.get("dns"), a.get("dns") or "—")
+        label = dict(DNS_PROFILES).get(a.get("dns"), a.get("dns") or "—") if isinstance(a.get("dns"), str) else "—"
         act = i18n.t("Сменить DNS: {v0}", v0=label)
     elif kind == "cpu_restore":
         act = i18n.t("Вернуть схему CPU")
@@ -175,7 +245,8 @@ def describe(rule: dict) -> tuple[str, str, str]:
     elif kind == "gamma_preset":
         index = a.get("preset")
         act = (i18n.t("Профиль гаммы: пресет #{v0}", v0=int(index) + 1)
-               if isinstance(index, int) else i18n.t("Профиль гаммы: не выбран"))
+               if isinstance(index, int) and not isinstance(index, bool)
+               else i18n.t("Профиль гаммы: не выбран"))
     else:
         act = ACTIONS.get(kind, "—")
     if kind in UNAVAILABLE_ACTIONS:
@@ -194,6 +265,7 @@ def dns_servers(key: str | None) -> list[str]:
 
 
 def log_fire(rule: dict, result: str) -> dict:
+    rule = rule if isinstance(rule, dict) else {}
     entry = {
         "ts": datetime.now().isoformat(timespec="seconds"),
         "rule": rule.get("name") or rule.get("id"),
@@ -209,7 +281,7 @@ def log_fire(rule: dict, result: str) -> dict:
         if len(lines) > MAX_FIRES:
             # обрезка тоже атомарная: обрыв посреди неё не оставит пустой лог
             gd_state.write_text_atomic(p, "\n".join(lines[-MAX_FIRES:]) + "\n")
-    except OSError:
+    except (OSError, UnicodeError):
         pass
     return entry
 
@@ -220,14 +292,16 @@ def recent_fires(n: int = MAX_FIRES) -> list[dict]:
         return []
     try:
         lines = p.read_text(encoding="utf-8").splitlines()[-n:]
-    except OSError:
+    except (OSError, UnicodeError):
         return []
     out = []
     for line in lines:
         try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
+            item = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
             continue
+        if isinstance(item, dict):
+            out.append(item)
     out.reverse()
     return out
 
@@ -325,8 +399,8 @@ def env_need(rules: list[dict] | None = None) -> set[str]:
     if rules is None:
         rules = load_rules()
     need: set[str] = set()
-    for rule in rules:
-        if not rule.get("enabled"):
+    for rule in rules or ():
+        if not isinstance(rule, dict) or not rule.get("enabled") or not valid_rule(rule):
             continue
         if (rule.get("action") or {}).get("kind") in UNAVAILABLE_ACTIONS:
             continue
@@ -363,11 +437,11 @@ class RuleEngine:
         self._last_check: datetime | None = None  # время прошлой проверки (расписание)
         self._primed = False
 
-    def prime(self) -> None:
+    def prime(self, now: datetime | None = None) -> None:
         """Запомнить текущее состояние, чтобы не сработать на «уже запущено»."""
         self._seen = self._running_processes()
         self._on_ac = battery_on_ac()
-        self._last_check = datetime.now()
+        self._last_check = now or datetime.now()
         self._primed = True
 
     @staticmethod
@@ -387,7 +461,9 @@ class RuleEngine:
 
     def _trigger_fired(self, rule: dict, now: datetime, appeared: set[str],
                        battery_transition: bool) -> bool:
-        t = rule.get("trigger") or {}
+        t = rule.get("trigger")
+        if not isinstance(t, dict):
+            return False
         ttype = t.get("type")
 
         if ttype == "process_start":
@@ -413,7 +489,9 @@ class RuleEngine:
         догоняется — разрыв между проверками больше окна значит, что приложение
         спало или было закрыто, и тихо править систему «потом» нельзя.
         """
-        t = rule.get("trigger") or {}
+        t = rule.get("trigger")
+        if not isinstance(t, dict):
+            return False
         at = (t.get("at") or "").strip()
         if len(at) != 5 or ":" not in at:
             return False
@@ -440,10 +518,14 @@ class RuleEngine:
         return True
 
     def _condition_ok(self, rule: dict) -> bool:
-        c = rule.get("condition") or {}
+        c = rule.get("condition")
+        if not isinstance(c, dict):
+            return False
         lb = c.get("load_below")
         if lb is None:
             return True
+        if not _valid_load_below(lb):
+            return False
         load = self._load_state()
         if load is None:
             return True
@@ -456,15 +538,20 @@ class RuleEngine:
         ``now`` можно передать вручную (тесты расписания); в приложении время берётся
         из часов. Оно же становится точкой отсчёта для следующей проверки.
         """
-        if not self._primed:
-            self.prime()
         now = now or datetime.now()
-        need = env_need(rules)
+        if not self._primed:
+            self.prime(now)
+        if not isinstance(rules, (list, tuple)):
+            rules = []
+        valid_rules = [rule for rule in rules if valid_rule(rule)]
+        need = env_need(valid_rules)
         appeared: set[str] = set()
+        # seen примируем всегда, даже без правил на процессы: иначе новое правило
+        # на уже работающий процесс сработает мгновенно на первом же тике
+        running = self._running_processes()
         if "procs" in need:
-            running = self._running_processes()
             appeared = running - self._seen
-            self._seen = running
+        self._seen = running
         battery_transition = False
         if "on_ac" in need:
             now_ac = self._ac_state()
@@ -472,7 +559,7 @@ class RuleEngine:
             if now_ac is not None:
                 self._on_ac = now_ac
         fired = []
-        for rule in rules:
+        for rule in valid_rules:
             if not rule.get("enabled"):
                 continue
             kind = (rule.get("action") or {}).get("kind")

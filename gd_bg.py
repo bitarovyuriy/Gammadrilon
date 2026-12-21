@@ -206,10 +206,14 @@ class Periodic:
         from PyQt5.QtCore import QTimer
 
         self._owner = owner
+        self._owner_gone = False
         self._fn = fn
         self._on_done = on_done
         self._busy = False
         self._worker = None
+        # Таймер живёт на owner (умрёт вместе с ним), но воркер — никогда:
+        # у QThread не должно быть parent=owner, иначе удаление виджета во
+        # время тика уничтожит поток на ходу.
         self._timer = QTimer(owner)
         self._timer.setInterval(int(interval_ms))
         self._timer.timeout.connect(self._tick)
@@ -218,7 +222,36 @@ class Periodic:
 
     # -- управление --------------------------------------------------------
     def _on_destroyed(self, *_args):
-        self.stop()
+        self._owner_gone = True
+        self._owner = None
+        self._on_done = None
+        self._fn = None
+        timer = self._timer
+        if timer is None:
+            return
+        try:
+            timer.timeout.disconnect(self._tick)
+        except (TypeError, RuntimeError):
+            pass
+        try:
+            timer.stop()
+        except RuntimeError:      # C++-объект уже удалён
+            pass
+
+    def _owner_alive(self) -> bool:
+        if self._owner_gone:
+            return False
+        owner = self._owner
+        if owner is None:
+            return True
+        try:
+            from PyQt5 import sip
+        except ImportError:
+            return False
+        try:
+            return not sip.isdeleted(owner)
+        except (TypeError, RuntimeError):
+            return False
 
     @property
     def busy(self) -> bool:
@@ -226,13 +259,21 @@ class Periodic:
         return self._busy
 
     def start(self, interval_ms: int | None = None) -> None:
-        if interval_ms:
-            self._timer.setInterval(int(interval_ms))
-        self._timer.start()
+        if not self._owner_alive():
+            return
+        try:
+            if interval_ms:
+                self._timer.setInterval(int(interval_ms))
+            self._timer.start()
+        except RuntimeError:      # C++-объект уже удалён
+            pass
 
     def stop(self) -> None:
+        timer = self._timer
+        if timer is None:
+            return
         try:
-            self._timer.stop()
+            timer.stop()
         except RuntimeError:      # C++-объект уже удалён
             pass
 
@@ -244,12 +285,28 @@ class Periodic:
     def _tick(self) -> None:
         if self._busy:
             return
+        if not self._owner_alive():
+            self.stop()
+            return
         self._busy = True
-        self._worker = submit(self._fn, self._done, self._owner)
+        try:
+            worker = submit(self._fn, self._done, parent=None)
+        except Exception:
+            self._busy = False
+            self._worker = None
+            raise
+        if worker is None:
+            # submit отказал (идёт shutdown) — не залипать в busy навсегда.
+            self._busy = False
+            self._worker = None
+            return
+        self._worker = worker if self._busy else None
 
     def _done(self, result) -> None:
         self._busy = False
         self._worker = None
+        if not self._owner_alive():
+            return
         cb = self._on_done
         if cb is not None:
             cb(result)

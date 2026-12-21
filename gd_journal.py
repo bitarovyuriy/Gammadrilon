@@ -122,9 +122,12 @@ def _trim(path: Path) -> None:
 def read_report(n: int = 60) -> dict:
     """Хвост журнала и честная сводка: {'items', 'broken', 'total'}.
 
-    `broken` — сколько строк хвоста не разобралось: журнал — ответ на вопрос
-    «что произошло», и молча пропущенная запись здесь так же плоха, как пустой
-    файл. Окно журнала называет это число.
+    `items` — последние `n` строк, разобранные как JSON-объекты (свежие сверху);
+    строки, которые не разобрались или не являются объектом, в `items` не
+    попадают и считаются в `broken`. `total` — число непустых строк во всём
+    файле, а не только в хвосте: иначе счётчик в окне врал бы на длинном
+    журнале. `broken` тоже считается по всему файлу — одна битая строка не
+    должна ломать отрисовку и не должна теряться за пределами хвоста.
     """
     p = journal_path()
     if not p.exists():
@@ -134,21 +137,24 @@ def read_report(n: int = 60) -> dict:
             lines = f.readlines()
     except OSError:
         return {"items": [], "broken": 0, "total": 0}
-    out, broken, total = [], 0, 0
-    for line in lines[-n:]:
-        line = line.strip()
+    parsed: list[dict | None] = []
+    broken = 0
+    for raw in lines:
+        line = raw.strip()
         if not line:
             continue
-        total += 1
         try:
             entry = json.loads(line.decode("utf-8"))
             if not isinstance(entry, dict):
                 raise ValueError("journal entry must be an object")
-            out.append(entry)
+            parsed.append(entry)
         except (UnicodeError, ValueError):
             broken += 1
+            parsed.append(None)
+    tail = parsed[-n:] if n > 0 else []
+    out = [entry for entry in tail if entry is not None]
     out.reverse()          # свежие сверху
-    return {"items": out, "broken": broken, "total": total}
+    return {"items": out, "broken": broken, "total": len(parsed)}
 
 
 def recent(n: int = 60) -> list[dict]:
@@ -170,30 +176,74 @@ def clear() -> bool:
     return True
 
 
-def human(entry: dict) -> str:
-    """Строка для списка: «12:04  ЭКО  100% → 50%  (трей)»."""
+def _safe_text(value) -> str:
+    """Текст поля записи: строки как есть, None — пусто, остальное — str()."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
     try:
-        t = datetime.fromisoformat(entry.get("ts", "")).strftime("%H:%M")
-    except ValueError:
-        t = "--:--"
-    names = {
+        return str(value)
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
+def _time_text(value) -> str:
+    """Время записи «ЧЧ:ММ» или «--:--» для мусора вместо ISO-строки."""
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value).strftime("%H:%M")
+        except ValueError:
+            return "--:--"
+    return "--:--"
+
+
+def _kind_names() -> dict[str, str]:
+    """Локализованные подписи всех kind, которые реально пишет record()."""
+    return {
         "cpu_profile": i18n.t("Питание CPU"),
         "gpu_pl": i18n.t("Лимит GPU"),
         "gpu_clocks": i18n.t("Частоты GPU"),
         "zapret": i18n.t("Обход DPI"),
         "restore": i18n.t("Откат"),
+        "memory_purge": i18n.t("очистка standby list"),
+        "memory_working_sets": i18n.t("сжатие рабочих наборов"),
+        "game_boost": i18n.t("буст"),
+        "timer": i18n.t("точность системного таймера"),
+        "dns": i18n.t("DNS"),
+        "dns_apply": i18n.t("смена DNS-серверов"),
+        "settings": i18n.t("Настройки"),
+        "quiet_hour": i18n.t("тихий час"),
+        "update": i18n.t("Обновление"),
+        "exit_restore": i18n.t("восстановление при выходе"),
+        "reset": i18n.t("Сброс"),
+        "perf_toggle": i18n.t("Переключатель производительности"),
+        "power_service": i18n.t("Служба питания"),
     }
-    kind = names.get(entry.get("kind"), entry.get("kind", "?"))
-    target = entry.get("target") or ""
-    if entry.get("kind") == "restore":
-        body = f"{target}" if target else i18n.t("исходное состояние возвращено")
+
+
+def human(entry: object) -> str:
+    """Строка для списка: «12:04  ЭКО  100% → 50%  (трей)»."""
+    if not isinstance(entry, dict):
+        entry = {}
+    t = _time_text(entry.get("ts"))
+    raw_kind = entry.get("kind")
+    if isinstance(raw_kind, str):
+        kind = _kind_names().get(raw_kind, raw_kind or "?")
+        is_restore = raw_kind == "restore"
+    else:
+        kind = _safe_text(raw_kind) or "?"
+        is_restore = False
+    target = _safe_text(entry.get("target"))
+    if is_restore:
+        body = target or i18n.t("исходное состояние возвращено")
     else:
         before, after = entry.get("before"), entry.get("after")
         if before is None or after is None:
-            body = f"{target}"
+            body = target
         else:
-            body = f"{target}: {before} → {after}"
-    why = entry.get("why") or ""
-    src = entry.get("source") or ""
+            body = f"{target}: {_safe_text(before)} → {_safe_text(after)}"
+    why = _safe_text(entry.get("why"))
+    src = _safe_text(entry.get("source"))
     tail = "  ".join(x for x in (why, f"({src})" if src else "") if x)
     return f"{t}  {kind} · {body}" + (f"  — {tail}" if tail else "")

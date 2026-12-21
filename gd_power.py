@@ -327,7 +327,8 @@ def list_clones(include_tracked: bool = False) -> list[dict]:
         except OSError:
             continue
         if name.startswith(CLONE_MARK) and guid.upper() != keep:
-            out.append({"guid": guid, "name": name, "active": guid == active})
+            out.append({"guid": guid, "name": name,
+                        "active": bool(active) and guid.upper() == active.upper()})
     return out
 
 
@@ -403,7 +404,7 @@ def _repair_state_original(st: dict) -> tuple[dict, bool]:
 def remove_clone(scheme_guid: str) -> tuple[bool, str]:
     """Убрать свою копию схемы. Возвращает (получилось?, причина отказа)."""
     try:
-        if get_active_scheme() == scheme_guid:
+        if get_active_scheme().upper() == scheme_guid.upper():
             return False, i18n.t(
                 "копия сейчас активна: Windows не даст её удалить — сначала выберите "
                 "другую схему питания")
@@ -444,15 +445,18 @@ def cleanup_clones() -> dict:
             active = get_active_scheme()
         except OSError:
             active = ""
-        active_clone = next((c for c in targets if c["guid"] == active), None)
+        active_upper = active.upper()
+        active_clone = next((c for c in targets
+                             if c["guid"].upper() == active_upper), None)
         if active_clone is not None:
             orig = original_for_clone(active_clone["guid"], st)
-            if orig and orig != active and set_active_scheme(orig):
+            if orig and orig.upper() != active_upper and set_active_scheme(orig):
                 activated = orig
             else:
                 failed[active_clone["guid"]] = i18n.t(
                     "копия сейчас активна, а вернуть обычную схему не удалось")
-                targets = [c for c in targets if c["guid"] != active_clone["guid"]]
+                targets = [c for c in targets
+                           if c["guid"].upper() != active_clone["guid"].upper()]
     for clone in targets:
         ok, note = remove_clone(clone["guid"])
         if ok:
@@ -573,7 +577,7 @@ def state_snapshot() -> dict:
         clone = state.get("clone_scheme")
         # профиль считаем применённым, только если активна именно его копия:
         # после ручного выбора другой схемы state ещё жив, но профиль уже нет
-        if clone and clone == active:
+        if clone and str(clone).upper() == active.upper():
             data["profile"] = state.get("profile")
         data["clone_scheme"] = clone
         data["original_scheme"] = state.get("original_scheme")
@@ -660,7 +664,8 @@ def apply_profile(profile_id: str, custom: Optional[dict] = None) -> dict:
                     save_state(prev)
                 else:
                     clear_state()
-            elif reuse and prev.get("clone_scheme") == clone and prev.get("values"):
+            elif (reuse and prev.get("values")
+                  and str(prev.get("clone_scheme") or "").upper() == clone.upper()):
                 reverted = write_values(clone, prev["values"])
                 if not reverted["failed"]:
                     save_state(prev)
@@ -719,18 +724,40 @@ def restore_report(state: Optional[dict] = None) -> dict:
             pass        # откат важнее: файл обновится при следующей уборке
 
     problems = []
-    orig = st.get("original_scheme")
-    clone = st.get("clone_scheme")
-    active = get_active_scheme() if orig and clone else None
-    if orig and (not clone or clone.upper() == active.upper()) and not set_active_scheme(orig):
-        problems.append(i18n.t("не удалось вернуть исходную схему {v0}", v0=orig))
-    if not problems and clone and clone != orig:
+    orig = str(st.get("original_scheme") or "")
+    clone = str(st.get("clone_scheme") or "")
+    try:
+        active = get_active_scheme()
+    except OSError:
+        active = ""
+    clone_active = bool(clone and active and clone.upper() == active.upper())
+    switched = False
+    if orig and (not clone or clone_active):
+        try:
+            scheme_guids = {g.upper() for g in list_schemes()}
+        except OSError:
+            scheme_guids = None
+        orig_exists = scheme_guids is None or orig.upper() in scheme_guids
+        if orig_exists and set_active_scheme(orig):
+            switched = True
+        else:
+            # пользователь мог удалить исходную схему: тогда в неё не вернуться.
+            # Ищем другую обычную схему, а если её нет — копию ниже оставим
+            # обычной (снимем метку), но не оставим state и копию навсегда.
+            fallback = original_for_clone(clone, st) if clone else ""
+            if (fallback and fallback.upper() != clone.upper()
+                    and fallback.upper() != orig.upper()
+                    and set_active_scheme(fallback)):
+                switched = True
+            elif orig_exists:
+                problems.append(i18n.t("не удалось вернуть исходную схему {v0}", v0=orig))
+    if not problems and clone and clone.upper() != orig.upper():
         if delete_scheme(clone) or clone.upper() not in {g.upper() for g in list_schemes()}:
             pass
-        elif not orig:
-            # исходную схему узнать не удалось, а копию нельзя удалить, пока она
-            # активна: снимаем метку, чтобы она осталась обычной схемой, а не
-            # вечным «Gammadrilon — …» в списке Windows
+        elif not orig or (clone_active and not switched):
+            # исходную схему вернуть некуда (удалена/не узнать), а копию нельзя
+            # удалить, пока она активна: снимаем метку, чтобы она осталась
+            # обычной схемой, а не вечным «Gammadrilon — …» в списке Windows
             base = display_scheme_name(_scheme_name_safe(clone)) or i18n.t("схема питания")
             if not rename_scheme(clone, base):
                 problems.append(i18n.t("не удалось удалить клон схемы {v0}", v0=clone))

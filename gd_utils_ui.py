@@ -169,6 +169,9 @@ class UtilsWidget(QWidget):
 
         self.client = None
         self._sensors = None
+        # PDH-запрос живёт до конца виджета; при удалении C++-объекта закрываем
+        # его через destroyed (слот не трогает Qt-методы, поэтому безопасен).
+        self.destroyed.connect(lambda *_args: self._close_sensors())
         self._before = None
         self._worker = None       # фоновая очистка standby
         self._ws_worker = None    # фоновое сжатие рабочих наборов
@@ -530,6 +533,20 @@ class UtilsWidget(QWidget):
     def deactivate(self):
         self._timer.stop()
         self._section_lifecycle(self._tabs.currentIndex(), False)
+
+    def _close_sensors(self):
+        """Закрыть PDH-запрос сенсоров (вызывается при закрытии/уничтожении)."""
+        sensors = getattr(self, "_sensors", None)
+        self._sensors = None
+        if sensors is not None:
+            try:
+                sensors.close()
+            except Exception:  # noqa: BLE001 — закрытие не должно ломать выход
+                pass
+
+    def closeEvent(self, event):
+        self._close_sensors()
+        super().closeEvent(event)
 
     def _section_lifecycle(self, index: int, active: bool) -> None:
         """Передать разделу «вкладку открыли/закрыли».

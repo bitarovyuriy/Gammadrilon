@@ -37,17 +37,13 @@ DEFAULT_QUIET = {"enabled": False, "start": "23:00", "end": "08:00", "applied": 
 
 def load_quiet() -> dict:
     data = gd_state.read_json(quiet_path(), {})
-    if not isinstance(data, dict):
-        return dict(DEFAULT_QUIET)
-    out = dict(DEFAULT_QUIET)
-    out.update({k: data[k] for k in DEFAULT_QUIET if k in data})
+    out, _errors = _clean_quiet(data)
     return out
 
 
 def save_quiet(data: dict) -> bool:
     """Записать «тихий час» атомарно. False — не получилось (вызывающий скажет)."""
-    out = dict(DEFAULT_QUIET)
-    out.update({k: data[k] for k in DEFAULT_QUIET if k in data})
+    out, _errors = _clean_quiet(data)
     return gd_state.write_json_atomic(quiet_path(), out)
 
 
@@ -62,11 +58,36 @@ def _parse_hhmm(text: str):
     return None
 
 
+def _clean_quiet(data: object) -> tuple[dict, list[str]]:
+    """Проверить/привести «тихий час» к схеме; вернуть (значения, список неверных полей)."""
+    out = dict(DEFAULT_QUIET)
+    if not isinstance(data, dict):
+        return out, ["формат"]
+    errors: list[str] = []
+    for key in ("enabled", "applied"):
+        if key in data:
+            value = data[key]
+            if isinstance(value, bool):        # строго bool: строка "false" не включает режим
+                out[key] = value
+            else:
+                errors.append(key)
+    for key in ("start", "end"):
+        if key in data:
+            value = data[key]
+            if isinstance(value, str) and _parse_hhmm(value) is not None:
+                out[key] = value.strip()
+            else:
+                errors.append(key)
+    return out, errors
+
+
 def in_window(data: dict, now: _dt.datetime | None = None) -> bool:
     """Сейчас внутри окна «тихого часа»? Корректно обрабатывает переход через полночь."""
-    if not data.get("enabled"):
+    if not isinstance(data, dict) or data.get("enabled") is not True:
         return False
-    s, e = _parse_hhmm(data.get("start", "")), _parse_hhmm(data.get("end", ""))
+    start, end = data.get("start"), data.get("end")
+    s = _parse_hhmm(start) if isinstance(start, str) else None
+    e = _parse_hhmm(end) if isinstance(end, str) else None
     if not s or not e:
         return False
     now = now or _dt.datetime.now()
@@ -174,18 +195,43 @@ def import_all(path: str | Path, apply_settings=None) -> tuple[bool, str]:
     failed = []
     notes = []
     rules = data.get("rules")
-    if isinstance(rules, list) and all(isinstance(r, dict) for r in rules):
-        if gd_rules.save_rules(rules):
-            done.append(i18n.t("правила ({v0})", v0=len(rules)))
+    if "rules" in data:
+        if isinstance(rules, list):
+            clean_rules, dropped = gd_rules.filter_rules(rules)
+            if dropped:
+                notes.append(i18n.t("Правила: отброшено повреждённых записей — {v0}.", v0=dropped))
+            if clean_rules or not dropped:
+                if gd_rules.save_rules(clean_rules):
+                    done.append(i18n.t("правила ({v0})", v0=len(clean_rules)))
+                else:
+                    failed.append(i18n.t("правила"))
         else:
-            failed.append(i18n.t("правила"))
+            notes.append(i18n.t("Раздел «правила» повреждён и не импортирован."))
 
     quiet = data.get("quiet_hour")
-    if isinstance(quiet, dict):
-        if save_quiet(quiet):
-            done.append(i18n.t("тихий час"))
+    if "quiet_hour" in data:
+        if isinstance(quiet, dict):
+            clean_quiet, quiet_errors = _clean_quiet(quiet)
+            fatal = [field for field in quiet_errors if field in ("start", "end", "формат")]
+            if fatal:
+                notes.append(i18n.t("Тихий час не импортирован: неверные поля — {v0}.",
+                                    v0=", ".join(fatal)))
+            else:
+                if quiet_errors:
+                    # строки/числа вместо bool не включают режим: приводим к безопасному false
+                    notes.append(i18n.t(
+                        "Тихий час: неверные поля приведены к безопасным значениям — {v0}.",
+                        v0=", ".join(quiet_errors)))
+                if save_quiet(clean_quiet):
+                    done.append(i18n.t("тихий час"))
+                else:
+                    failed.append(i18n.t("тихий час"))
         else:
-            failed.append(i18n.t("тихий час"))
+            notes.append(i18n.t("Раздел «тихий час» повреждён и не импортирован."))
+
+    if "dns" in data:
+        notes.append(i18n.t(
+            "Раздел «DNS» в файле не перенесён: DNS меняется только через вкладку «DNS» вручную."))
 
     autoclean = data.get("autoclean")
     if isinstance(autoclean, dict) and autoclean:

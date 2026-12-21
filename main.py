@@ -1358,7 +1358,7 @@ def hotkey_modifier_names(modifiers) -> list:
 
 def _hotkeys_understand(token: str) -> bool:
     """Разбирает ли наша регистрация такое имя клавиши."""
-    return gd_hotkeys.parse(token) is not None
+    return gd_hotkeys.is_key_name(token)
 
 
 def hotkey_key_name(key: int, text: str = "") -> str:
@@ -4024,7 +4024,7 @@ class MainWindow(QMainWindow):
         import gd_onboarding
 
         gd_onboarding.run(self.config, save_config, self,
-                          startup_fn=self.set_start_with_windows)
+                          startup_fn=self.set_start_with_windows, force=True)
 
     def set_language(self, name: str) -> str:
         """Сменить язык интерфейса (ТЗ 5). Динамически обновляем оболочку."""

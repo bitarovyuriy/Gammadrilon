@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from http.client import HTTPException
 import urllib.error
 import urllib.request
@@ -41,6 +42,18 @@ LOG_NAME = "Gammadrilon-update.log"
 
 #: сколько ждать выхода приложения перед заменой файлов
 WAIT_SECONDS = 90
+
+#: сколько проверять, что helper не упал сразу после запуска
+HELPER_START_GRACE = 0.6
+HELPER_POLL_INTERVAL = 0.05
+
+#: хосты, которым разрешено отдавать файл обновления
+ALLOWED_ASSET_HOSTS = (
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+)
 
 
 class UpdateError(Exception):
@@ -119,6 +132,23 @@ def asset_for(mode: str, assets) -> dict | None:
     return candidates[0] if candidates else None
 
 
+def safe_asset_name(raw) -> str:
+    """Проверить имя ассета из сетевого JSON и вернуть безопасное basename.
+
+    Имя не должно быть пустым, содержать путь, ``..``, букву диска или
+    управляющие символы: оно используется как имя файла в рабочей папке.
+    """
+    name = str(raw or "").strip()
+    if not name or name in (".", ".."):
+        raise UpdateError(i18n.t("Недопустимое имя файла обновления."))
+    normalized = name.replace("\\", "/")
+    if (normalized.startswith("/") or "/" in normalized or ":" in normalized
+            or any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name)
+            or name.endswith((".", " "))):
+        raise UpdateError(i18n.t("Недопустимое имя файла обновления: {v0}", v0=name))
+    return name
+
+
 def digest_hex(asset) -> str:
     """``sha256:...`` из GitHub API → строка hex. Пусто — проверять нечем."""
     raw = str((asset or {}).get("digest") or "").strip().lower()
@@ -140,13 +170,17 @@ def sha256_file(path) -> str:
 
 
 def _check_host(url: str) -> None:
-    """Не ходить за обновлением на произвольный хост из ответа API."""
+    """Не ходить за обновлением на произвольный хост и только по https."""
     from urllib.parse import urlparse
 
-    host = (urlparse(url).hostname or "").lower()
-    if host not in ("github.com", "objects.githubusercontent.com",
-                    "release-assets.githubusercontent.com",
-                    "github-releases.githubusercontent.com"):
+    try:
+        parsed = urlparse(url)
+    except ValueError as exc:
+        raise UpdateError(i18n.t("Неожиданный адрес обновления: {v0}", v0=url)) from exc
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() != "https":
+        raise UpdateError(i18n.t("Неожиданный адрес обновления: {v0}", v0=url))
+    if host not in ALLOWED_ASSET_HOSTS:
         raise UpdateError(i18n.t("Неожиданный адрес обновления: {v0}", v0=host or url))
 
 
@@ -322,6 +356,32 @@ def _copy_settings_backup(root: Path) -> Path | None:
     return backup
 
 
+def cleanup_work_dir(plan_or_path) -> bool:
+    """Удалить временную папку обновления, если она осталась после сбоя."""
+    if isinstance(plan_or_path, dict):
+        raw = plan_or_path.get("work_dir")
+    else:
+        raw = plan_or_path
+    if not raw:
+        return False
+    try:
+        path = Path(raw)
+    except TypeError:
+        return False
+    if not path.name or path.name in (".", ".."):
+        return False
+    try:
+        if path.resolve() == Path(path.resolve().anchor):
+            return False
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
+    return not path.exists()
+
+
 def prepare_update(info: dict, mode: str | None = None, *,
                    root: Path | None = None, work_root: Path | None = None,
                    download=download_asset, before_stage=None) -> dict:
@@ -331,6 +391,7 @@ def prepare_update(info: dict, mode: str | None = None, *,
     ``{"ok": False, "error": "текст"}``: вызывающий не обязан ловить исключения.
     """
     work = None
+    created_work = False
     successful = False
     try:
         if not isinstance(info, dict) or not info.get("ok"):
@@ -349,9 +410,15 @@ def prepare_update(info: dict, mode: str | None = None, *,
             raise UpdateError(i18n.t(
                 "В релизе нет контрольной суммы sha256 — автообновление отключено."))
 
-        work = Path(work_root) if work_root is not None else Path(
-            tempfile.mkdtemp(prefix="Gammadrilon-update-"))
-        work.mkdir(parents=True, exist_ok=True)
+        filename = safe_asset_name(asset.get("name"))
+        if work_root is None:
+            work = Path(tempfile.mkdtemp(prefix="Gammadrilon-update-"))
+            created_work = True
+        else:
+            work = Path(work_root)
+            existed = work.exists()
+            work.mkdir(parents=True, exist_ok=True)
+            created_work = not existed
 
         asset_size = int(asset.get("size") or 0)
         free = _free_space(work)
@@ -361,7 +428,6 @@ def prepare_update(info: dict, mode: str | None = None, *,
                 v0=(asset_size * 3) // (1024 * 1024) + 50,
                 v1=free // (1024 * 1024)))
 
-        filename = str(asset.get("name") or "update.bin")
         package = work / filename
         download(asset, package)
         if before_stage is not None:
@@ -406,8 +472,8 @@ def prepare_update(info: dict, mode: str | None = None, *,
     except Exception as exc:  # noqa: BLE001 — сеть/диск умеют удивлять
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     finally:
-        if not successful and work_root is None and work is not None:
-            shutil.rmtree(work, ignore_errors=True)
+        if not successful and work is not None and created_work:
+            cleanup_work_dir(work)
 
 
 def _write_config(work: Path, plan: dict) -> Path:
@@ -436,11 +502,34 @@ def helper_command(script_path, config_path) -> list:
     ]
 
 
+def _wait_helper_early_exit(proc, grace: float | None = None) -> int | None:
+    """Вернуть код выхода, если helper умер в стартовом окне, иначе None."""
+    if grace is None:
+        grace = HELPER_START_GRACE
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while True:
+        code = proc.poll()
+        if code is None:
+            code = getattr(proc, "returncode", None)
+        if code is not None:
+            return code
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(HELPER_POLL_INTERVAL, remaining))
+
+
 def launch_helper(plan: dict) -> None:
-    """Запустить helper и убедиться, что он не упал сразу."""
+    """Запустить helper и убедиться, что он не упал сразу.
+
+    Helper должен пережить стартовое окно и ждать выхода приложения. Ранний
+    выход с любым кодом (в том числе 0 или 3) — ошибка запуска: рабочую папку
+    после этого не оставляем.
+    """
     script = Path(plan["script_path"])
     config = Path(plan["config_path"])
     if not script.is_file() or not config.is_file():
+        cleanup_work_dir(plan)
         raise UpdateError(i18n.t("Файлы обновления не найдены."))
 
     kwargs = {}
@@ -456,16 +545,17 @@ def launch_helper(plan: dict) -> None:
             **kwargs,
         )
     except OSError as exc:
+        cleanup_work_dir(plan)
         raise UpdateError(i18n.t("Не удалось запустить обновление: {v0}", v0=exc)) from exc
 
-    # PowerShell с запрещённой политикой падает сразу. Даём ему полсекунды и
-    # проверяем: если процесс жив, он уже ждёт выхода приложения.
-    import time
-    time.sleep(0.6)
-    if proc.poll() is not None:
+    # PowerShell с запрещённой политикой падает сразу. Проверяем процесс в
+    # течение стартового окна: если он вышел — это ошибка с его кодом.
+    code = _wait_helper_early_exit(proc, HELPER_START_GRACE)
+    if code is not None:
+        cleanup_work_dir(plan)
         raise UpdateError(i18n.t(
             "Обновление не запустилось (код {v0}). Скачайте архив вручную.",
-            v0=proc.returncode))
+            v0=code))
 
 
 # --- PowerShell helper -----------------------------------------------------
@@ -557,6 +647,7 @@ if ([int]$cfg.app_pid -gt 0) {
         $null = $proc.WaitForExit([int]$cfg.wait_seconds * 1000)
         if (-not $proc.HasExited) {
             Write-Log "app did not exit; abort"
+            try { Remove-Any $workDir } catch { }
             exit 3
         }
     }

@@ -40,6 +40,8 @@ _start_ts = 0.0
 #: какой канал платы считать VRM (0 — не показывать); ставится из настроек
 _vrm_channel = 0
 _last_good: dict = {"cpu": None, "cpu_max": None, "vrm": None, "board": [], "ok": False, "error": ""}
+#: mtime замера, из которого собран _last_good (для проверки возраста при сбое чтения)
+_last_good_ts = 0.0
 
 
 class _PDH_FMT_COUNTERVALUE(ctypes.Structure):
@@ -97,8 +99,12 @@ class CpuSensors:
     def sample(self) -> dict:
         """{'mhz','perf_pct','load_pct','temp_c','vrm_c'} — пустые поля, если данных нет."""
         temps = read()
-        temp = temps.get("cpu")
-        vrm = _vrm_value(temps)
+        if temps.get("ok") is True:
+            temp = temps.get("cpu")
+            vrm = _vrm_value(temps)
+        else:
+            # Ошибка/устаревший файл: прошлые цифры храним, но живыми не выдаём.
+            temp, vrm = None, None
         if not self._ok:
             return {"mhz": None, "perf_pct": None, "load_pct": None,
                     "temp_c": temp, "vrm_c": vrm}
@@ -150,8 +156,11 @@ def set_vrm_channel(channel: int) -> None:
 
 def board_channels() -> list[tuple[str, float]]:
     """Все температурные каналы платы: [('Temperature #1', 32.0), ...]."""
+    data = read()
+    if data.get("ok") is not True:
+        return []
     out: list[tuple[str, float]] = []
-    for item in read().get("board") or []:
+    for item in data.get("board") or []:
         label, _, raw = str(item).partition("=")
         try:
             out.append((label.strip(), float(raw)))
@@ -271,25 +280,45 @@ def stop() -> None:
     return None
 
 
+def _unfresh(error: str = "") -> dict:
+    """Копия последнего замера, помеченная неактуальной (значения не стираем)."""
+    out = dict(_last_good)
+    out["ok"] = False
+    if error:
+        out["error"] = error
+    return out
+
+
 def read() -> dict:
     """Последний замер температур. Не блокирует и не бросает исключений."""
-    global _last_good
+    global _last_good, _last_good_ts
+    path = sample_path()
     try:
-        text = sample_path().read_text(encoding="utf-8")
+        mtime = path.stat().st_mtime
+        text = path.read_text(encoding="utf-8")
         data = json.loads(text)
-    except (OSError, ValueError):
-        return dict(_last_good)
+    except (OSError, ValueError) as exc:
+        age = time.time() - _last_good_ts if _last_good_ts > 0 else None
+        if _last_good.get("ok") is True and age is not None and age < SAMPLE_FRESH:
+            return dict(_last_good)
+        return _unfresh(str(exc) or "нет свежих данных")
     if not isinstance(data, dict):
-        return dict(_last_good)
+        return _unfresh("некорректный замер")
+    fresh = (time.time() - mtime) < SAMPLE_FRESH
     if data.get("ok"):
-        _last_good = {
+        values = {
             "cpu": data.get("cpu"),
             "cpu_max": data.get("cpu_max"),
             "vrm": data.get("vrm"),
             "board": data.get("board") or [],
-            "ok": True,
-            "error": "",
         }
+        if fresh:
+            _last_good = dict(values, ok=True, error="")
+            _last_good_ts = mtime
+        else:
+            # Хелпер не обновляет файл дольше SAMPLE_FRESH — файл от мёртвого/зависшего процесса.
+            _last_good = dict(values, ok=False, error="устаревший замер")
+            _last_good_ts = mtime
     else:
         _last_good = dict(_last_good, ok=False, error=str(data.get("error") or ""))
     return dict(_last_good)

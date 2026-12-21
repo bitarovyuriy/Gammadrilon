@@ -68,7 +68,7 @@ def data_dir() -> Path:
     """Куда идут журнал, правила и state-файлы: портативно — рядом с приложением."""
     if portable_enabled():
         return app_dir()
-    base = os.environ.get("ProgramData", r"C:\ProgramData")
+    base = os.environ.get("ProgramData") or r"C:\ProgramData"
     return Path(base) / APP_NAME
 
 
@@ -76,7 +76,7 @@ def log_dir() -> Path:
     """Куда идут логи и служебные файлы процессов (токен API, сессия хелпера)."""
     if portable_enabled():
         return app_dir()
-    base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return Path(base) / APP_NAME
 
 
@@ -199,8 +199,18 @@ def make_portable() -> tuple[bool, str]:
         try:
             ensure(target.parent)
             shutil.copy2(source, target)
-        except OSError:
-            pass            # маркер уже работает; копия — приятный бонус
+        except OSError as exc:
+            # Не оставляем «портативный» маркер без настроек: честно откатываем.
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False, i18n.t("не удалось скопировать: {v0}",
+                                 v0=f"{CONFIG_NAME}: {exc}")
     return True, str(marker)
 
 

@@ -128,6 +128,7 @@ def purge_standby_native() -> tuple[bool, str]:
 
 def empty_working_sets_native(pids: list[int]) -> tuple[bool, str, int]:
     """Сжать рабочие наборы указанных процессов. Возвращает (успех, сообщение, штук)."""
+    enable_privilege("SeIncreaseQuotaPrivilege")
     done = 0
     failed = 0
     for pid in pids:
@@ -192,15 +193,20 @@ class MemorySensors:
         self._ok = False
         if pdh.PdhOpenQueryW(None, 0, ctypes.byref(self._q)) != 0:
             return
-        for name, path in self.PATHS.items():
-            c = ctypes.c_void_p()
-            if pdh.PdhAddEnglishCounterW(self._q, path, 0, ctypes.byref(c)) == 0:
-                self._counters[name] = c
-        self._ok = "Available" in self._counters
-        if self._ok:
-            pdh.PdhCollectQueryData(self._q)
-            time.sleep(0.15)
-            pdh.PdhCollectQueryData(self._q)
+        try:
+            for name, path in self.PATHS.items():
+                c = ctypes.c_void_p()
+                if pdh.PdhAddEnglishCounterW(self._q, path, 0, ctypes.byref(c)) == 0:
+                    self._counters[name] = c
+            self._ok = "Available" in self._counters
+            if self._ok:
+                pdh.PdhCollectQueryData(self._q)
+                time.sleep(0.15)
+                pdh.PdhCollectQueryData(self._q)
+        except Exception:
+            # PdhOpenQueryW уже выдал дескриптор — не оставляем его открытым
+            self.close()
+            raise
 
     def _read(self, name: str):
         c = self._counters.get(name)
@@ -244,6 +250,8 @@ class MemorySensors:
         if self._q:
             pdh.PdhCloseQuery(self._q)
             self._q = ctypes.c_void_p()
+            self._counters.clear()
+            self._ok = False
 
 
 # подпись обязательно показывается рядом с кнопкой (ТЗ 6.1)
@@ -257,14 +265,16 @@ AUTO_DEFAULTS = {"standby_mb": 1024, "free_mb": 1024}
 def list_processes_report(limit: int = 40) -> tuple[list[dict], str]:
     """Процессы по убыванию памяти + причина, если список прочитать не удалось.
 
-    ``([], "")`` — процессов не нашлось (на живой системе это значит, что ни один
-    процесс не отдал размер памяти). ``([], причина)`` — список не прочитан:
-    нет psutil, отказ process_iter. Разница важна: без неё диалог «Сжать рабочие
-    наборы» показывал пустое окно, и это выглядело как «процессов нет» —
-    невозможно на живой системе — вместо «список не прочитан».
+    ``([], "")`` — процессов не нашлось: process_iter пуст или ни один процесс
+    не отдал размер памяти. ``([], причина)`` — список не прочитан: нет psutil,
+    отказ process_iter или неположительный limit. Разница важна: без неё диалог
+    «Сжать рабочие наборы» показывал пустое окно, и это выглядело как
+    «процессов нет» — невозможно на живой системе — вместо «список не прочитан».
     """
     if psutil is None:
         return [], i18n.t("нет модуля psutil — список процессов недоступен")
+    if limit <= 0:
+        return [], i18n.t("лимит списка процессов должен быть больше нуля")
     out = []
     try:
         for p in psutil.process_iter(["pid", "name", "memory_info"]):
@@ -279,9 +289,11 @@ def list_processes_report(limit: int = 40) -> tuple[list[dict], str]:
     except Exception as exc:  # noqa: BLE001
         return [], f"{type(exc).__name__}: {exc}"
     out.sort(key=lambda x: -x["rss"])
+    if not out:
+        return [], ""
     rows = out[:limit]
     if not rows:
-        return [], i18n.t("ни один процесс не отдал размер памяти")
+        return [], i18n.t("ни один процесс не попал в список (лимит {v0})", v0=limit)
     return rows, ""
 
 

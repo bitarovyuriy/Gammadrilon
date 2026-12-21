@@ -56,13 +56,19 @@ KEYS = {
     "-": 0xBD, "=": 0xBB, "`": 0xC0, "'": 0xDE, "[": 0xDB, "]": 0xDD,
 }
 
+#: Клавиши, которые без модификатора перехватили бы обычный ввод: буквы,
+#: цифры, пробел и пунктуация. `RegisterHotKey` с mods=0 забирает такую
+#: клавишу у всех приложений — фактически блокирует клавиатуру, поэтому
+#: голыми их не принимаем. F1–F24 и служебные клавиши (page up, scroll lock
+#: и т. п.) одиночными разрешены: они не мешают печатать.
+_PRINTABLE_VKS = frozenset(
+    [*range(0x30, 0x3A), *range(0x41, 0x5B), 0x20]
+    + [KEYS[name] for name in (",", ".", ";", "/", "\\", "-", "=", "`", "'", "[", "]")]
+)
 
-def parse(spec: str) -> tuple[int, int] | None:
-    """Строка вида ``ctrl+alt+z`` → (модификаторы, VK). None — не разобрали.
 
-    Строгий разбор: две клавиши в одном сочетании (``a+b``) — не горячая
-    клавиша, а опечатка; честный отказ лучше молча неработающего биндинга.
-    """
+def _raw_parse(spec: str) -> tuple[int, int] | None:
+    """Разобрать строку без запрета голых печатных клавиш."""
     parts = [part.strip().lower() for part in str(spec or "").split("+") if part.strip()]
     if not parts:
         return None
@@ -83,6 +89,33 @@ def parse(spec: str) -> tuple[int, int] | None:
     return modifiers, key
 
 
+def parse(spec: str) -> tuple[int, int] | None:
+    """Строка вида ``ctrl+alt+z`` → (модификаторы, VK). None — не разобрали.
+
+    Строгий разбор: две клавиши в одном сочетании (``a+b``) — не горячая
+    клавиша, а опечатка; честный отказ лучше молча неработающего биндинга.
+    Голые печатные клавиши (``a``, ``1``, ``-``) без модификатора тоже
+    отклоняются: глобальный перехват такой клавиши ломает ввод во всех
+    приложениях. Одиночные F1–F24 и служебные клавиши разрешены.
+    """
+    parsed = _raw_parse(spec)
+    if parsed is None:
+        return None
+    modifiers, key = parsed
+    if modifiers == 0 and key in _PRINTABLE_VKS:
+        return None
+    return parsed
+
+
+def is_bare_printable(spec: str) -> bool:
+    """True, если это печатная клавиша без модификаторов."""
+    parsed = _raw_parse(spec)
+    if parsed is None:
+        return False
+    modifiers, key = parsed
+    return modifiers == 0 and key in _PRINTABLE_VKS
+
+
 def _key_code(name: str) -> int | None:
     if name in KEYS:
         return KEYS[name]
@@ -95,6 +128,11 @@ def _key_code(name: str) -> int | None:
         if len(char) == 1 and ("A" <= char <= "Z" or "0" <= char <= "9"):
             return ord(char)
     return None
+
+
+def is_key_name(name: str) -> bool:
+    """Понимаем ли имя клавиши (без модификаторов) — нужно рекордеру."""
+    return _key_code(str(name or "").strip().lower()) is not None
 
 
 def describe(parsed: tuple[int, int] | None) -> str:
@@ -116,6 +154,25 @@ def describe(parsed: tuple[int, int] | None) -> str:
     return "+".join(names)
 
 
+def canonical(spec: str) -> str:
+    """Каноническая запись сочетания: порядок модификаторов и алиасы."""
+    parsed = parse(spec)
+    return describe(parsed) if parsed is not None else ""
+
+
+def problem(spec: str) -> str:
+    """Понятная причина, почему сочетание не принимается; "" — всё в порядке."""
+    if parse(spec) is not None:
+        return ""
+    if is_bare_printable(spec):
+        return i18n.t(
+            "сочетание «{v0}» без модификатора перехватит печатную клавишу — "
+            "добавьте ctrl, alt, shift или win",
+            v0=spec,
+        )
+    return i18n.t("не понимаю сочетание «{v0}»", v0=spec)
+
+
 user32.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
 user32.RegisterHotKey.restype = wt.BOOL
 user32.UnregisterHotKey.argtypes = [wt.HWND, ctypes.c_int]
@@ -133,29 +190,48 @@ class Registrar:
         self.hwnd: int | None = None
         self.errors: list[str] = []
         self._callbacks: dict[int, Callable[[], None]] = {}
+        self._registered: dict[tuple[int, int], int] = {}
         self._next_id = 1
 
     def set_window(self, hwnd: int) -> None:
         self.hwnd = int(hwnd) or None
 
-    def clear(self) -> None:
+    def unregister(self, hotkey_id: int) -> bool:
+        """Снять одно сочетание и убрать его из карты. False — такого id нет."""
+        hotkey_id = int(hotkey_id)
+        if hotkey_id not in self._callbacks:
+            return False
         if self.hwnd:
-            for hotkey_id in list(self._callbacks):
-                try:
-                    user32.UnregisterHotKey(self.hwnd, hotkey_id)
-                except Exception:  # noqa: BLE001 — окно могло уже закрыться
-                    pass
+            try:
+                user32.UnregisterHotKey(self.hwnd, hotkey_id)
+            except Exception:  # noqa: BLE001 — окно могло уже закрыться
+                pass
+        self._callbacks.pop(hotkey_id, None)
+        for combo, registered_id in list(self._registered.items()):
+            if registered_id == hotkey_id:
+                del self._registered[combo]
+        return True
+
+    def clear(self) -> None:
+        for hotkey_id in list(self._callbacks):
+            self.unregister(hotkey_id)
         self._callbacks.clear()
+        self._registered.clear()
         self._next_id = 1
 
     def register(self, spec: str, callback: Callable[[], None]) -> int | None:
         """Зарегистрировать сочетание. None — отказ, причина в :attr:`errors`."""
         parsed = parse(spec)
         if parsed is None:
-            self.errors.append(i18n.t("не понимаю сочетание «{v0}»", v0=spec))
+            self.errors.append(problem(spec))
             return None
         if not self.hwnd:
             self.errors.append(i18n.t("окно ещё не создано — сочетание не зарегистрировано"))
+            return None
+        if parsed in self._registered:
+            self.errors.append(
+                i18n.t("сочетание «{v0}» уже используется этим приложением",
+                       v0=describe(parsed) or spec))
             return None
         modifiers, vk = parsed
         hotkey_id = self._next_id
@@ -171,6 +247,7 @@ class Registrar:
                     i18n.t("не удалось зарегистрировать «{v0}» (код {v1})", v0=spec, v1=code))
             return None
         self._callbacks[hotkey_id] = callback
+        self._registered[parsed] = hotkey_id
         return hotkey_id
 
     def dispatch(self, hotkey_id: int) -> bool:

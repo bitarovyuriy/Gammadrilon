@@ -46,6 +46,17 @@ import gd_i18n as i18n  # noqa: E402
 from gd_power_ui import make_card  # noqa: E402
 
 
+def _result_error(result) -> str | None:
+    """Текст фоновой ошибки из ответа gd_helper.run_async или исключения."""
+    if isinstance(result, BaseException):
+        text = str(result)
+        return f"{type(result).__name__}: {text}" if text else type(result).__name__
+    if isinstance(result, dict) and (result.get("ok") is False or result.get("error")):
+        text = result.get("error")
+        return str(text) if text else i18n.t("Непредвиденная ошибка")
+    return None
+
+
 class DnsWidget(QWidget):
     def __init__(self, standalone: bool = False):
         super().__init__()
@@ -203,15 +214,16 @@ class DnsWidget(QWidget):
     def _refresh_done(self, st):
         if not isinstance(st, dict) or "servers" not in st:
             return                    # фоновая ошибка — оставляем прошлую строку
+        mode = st.get("mode")
+        if mode is None:
+            # сбойное чтение: не затираем прежний кэш пустым состоянием
+            self.lbl_now.setText(i18n.t("Не удалось прочитать конфигурацию DNS"))
+            return
         import gd_metrics
 
         # вкладка уже прочитала конфигурацию — отдаём её в общий кэш, чтобы
         # статусбар не запускал netsh второй раз
         gd_metrics.set_dns(st)
-        mode = st.get("mode")
-        if mode is None:
-            self.lbl_now.setText(i18n.t("Не удалось прочитать конфигурацию DNS"))
-            return
         src = i18n.t("от DHCP") if mode == "dhcp" else i18n.t("заданы вручную")
         self.lbl_now.setText(
             i18n.t("{v0} · IPv4: {v1} ({v2})", v0=st.get('iface') or '—',
@@ -220,7 +232,7 @@ class DnsWidget(QWidget):
 
     def _doh_done(self, ok):
         """Показать галочку DoH, если ОС поддерживает (проверка шла в фоне)."""
-        if not ok:
+        if ok is not True:            # dict ошибки {'ok': False} тоже truthy
             return
         try:
             self.chk_doh.setVisible(True)
@@ -254,9 +266,14 @@ class DnsWidget(QWidget):
         self._set_status(i18n.t("Замеряю — реальные DNS-запросы по каждому серверу…"))
         self._worker = gd_bg.submit_network_read(gd_dns.measure_resolvers, self._measure_done, parent=self)
 
-    def _measure_done(self, results: dict):
-        self._results = results if isinstance(results, dict) and results.get("ok") is not False else {}
+    def _measure_done(self, results):
         self.btn_measure.setEnabled(True)
+        error = _result_error(results)
+        if error is not None:
+            self._results = {}
+            self._set_status(i18n.t("Ошибка замера: {v0}", v0=error), ok=False)
+            return
+        self._results = results if isinstance(results, dict) else {}
         for key, res in self._results.items():
             row = self._row_of(key)
             if row < 0:

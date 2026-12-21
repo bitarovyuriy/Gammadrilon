@@ -44,6 +44,8 @@ class _AdvancedColorInfo(ctypes.Structure):
     _fields_ = [
         ("header", _DeviceInfoHeader),
         ("value", ctypes.c_uint32),
+        ("colorEncoding", ctypes.c_uint32),
+        ("bitsPerColorChannel", ctypes.c_uint32),
     ]
 
 

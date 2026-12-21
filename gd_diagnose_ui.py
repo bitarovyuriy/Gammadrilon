@@ -53,6 +53,17 @@ STATUS_COLOR = {
 }
 
 
+def _result_error(result) -> str | None:
+    """Текст фоновой ошибки из ответа gd_helper.run_async или исключения."""
+    if isinstance(result, BaseException):
+        text = str(result)
+        return f"{type(result).__name__}: {text}" if text else type(result).__name__
+    if isinstance(result, dict) and (result.get("ok") is False or result.get("error")):
+        text = result.get("error")
+        return str(text) if text else i18n.t("Непредвиденная ошибка")
+    return None
+
+
 class DiagnoseWidget(QWidget):
     """Список проверок со светофором и выгрузкой обезличенного отчёта."""
 
@@ -129,6 +140,14 @@ class DiagnoseWidget(QWidget):
 
     def _show_items(self, items):
         self.btn_check.setEnabled(True)
+        error = _result_error(items)
+        if error is None and items is not None and not isinstance(items, (list, tuple)):
+            error = i18n.t("Непредвиденная ошибка")
+        if error is not None:
+            self._items = []
+            self.list.clear()
+            self.lbl_status.setText(i18n.t("Ошибка: {v0}", v0=error))
+            return
         self._items = list(items or [])
         self.list.clear()
         for item in self._items:

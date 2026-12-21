@@ -2344,4 +2344,33 @@ DIRECT: dict[str, str] = {
     "гамма не применена": "gamma was not applied",
     "игровой буст": "game boost",
     "Тихий час: питание CPU не восстановлено.": "Quiet hours: CPU power settings were not restored.",
+    "Недопустимое имя файла обновления.": "Invalid update file name.",
+    "Недопустимое имя файла обновления: {v0}": "Invalid update file name: {v0}",
+    "сочетание «{v0}» без модификатора перехватит печатную клавишу — добавьте ctrl, alt, shift или win":
+        "shortcut “{v0}” without a modifier would capture a printable key — add ctrl, alt, shift or win",
+    "сочетание «{v0}» уже используется этим приложением":
+        "shortcut “{v0}” is already used by this app",
+    "«{v0}»: сочетание «{v1}» без модификатора перехватит печатную клавишу — добавьте ctrl, alt, shift или win":
+        "“{v0}”: shortcut “{v1}” without a modifier would capture a printable key — add ctrl, alt, shift or win",
+    "DNS": "DNS",
+    "Настройки": "Settings",
+    "Служба питания": "Power service",
+    "Удалить все записи журнала?": "Delete all journal entries?",
+    "лимит списка процессов должен быть больше нуля": "the process list limit must be greater than zero",
+    "ни один процесс не попал в список (лимит {v0})": "no processes matched the list (limit {v0})",
+    "Автозапуск не изменён": "Startup was not changed",
+    "Настройки первого запуска не сохранены: {v0}": "First-run settings were not saved: {v0}",
+    "Тема не применена: {v0}": "Theme was not applied: {v0}",
+    "Правила: отброшено повреждённых записей — {v0}.": "Rules: dropped malformed entries — {v0}.",
+    "Раздел «DNS» в файле не перенесён: DNS меняется только через вкладку «DNS» вручную.":
+        "The “DNS” section was not imported: change DNS only manually via the DNS tab.",
+    "Раздел «правила» повреждён и не импортирован.": "The “rules” section is malformed and was not imported.",
+    "Раздел «тихий час» повреждён и не импортирован.": "The “quiet hours” section is malformed and was not imported.",
+    "Тихий час не импортирован: неверные поля — {v0}.": "Quiet hours were not imported: invalid fields — {v0}.",
+    "Тихий час: неверные поля приведены к безопасным значениям — {v0}.":
+        "Quiet hours: invalid fields were reset to safe values — {v0}.",
+    "GitHub вернул неожиданный ответ (ожидался JSON-объект)":
+        "GitHub returned an unexpected response (JSON object expected)",
+    "действия идут через хелпер с правами администратора": "actions go through the elevated helper",
+    "ГОРЯЧИЕ КЛАВИШИ": "HOTKEYS",
 }

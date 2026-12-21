@@ -12,10 +12,14 @@
 """
 from __future__ import annotations
 
+import html
+import http.client
 import json
+import re
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 import gd_i18n as i18n
 import gd_net
@@ -71,12 +75,52 @@ def parse_version(text: str) -> tuple[int, ...]:
     return tuple(digits) if any(digits) else ()
 
 
+def _normalize_version(parts: tuple[int, ...]) -> tuple[int, ...]:
+    """Убрать хвостовые нули: 3.1.0 и 3.1 — одна и та же версия."""
+    while parts and parts[-1] == 0:
+        parts = parts[:-1]
+    return parts
+
+
 def is_newer(latest: str, current: str) -> bool:
     """Строго новее: ``(3, 2) > (3, 1)``; равные — нет; непонятный тег — нет."""
     parsed = parse_version(latest)
     if not parsed:
         return False
-    return parsed > parse_version(current)
+    return (_normalize_version(parsed)
+            > _normalize_version(parse_version(current)))
+
+
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_MD_REF_LINK_RE = re.compile(r"\[([^\]]+)\]\[[^\]]*\]")
+
+
+def _clean_markdown_line(raw: str) -> str:
+    """Убрать markdown-разметку строки, оставив читаемый текст."""
+    line = raw.strip()
+    if not line or line.startswith("<!--"):
+        return ""
+    if re.match(r"^(?:\*\*)?Full Changelog\b", line, re.IGNORECASE):
+        return ""
+    line = re.sub(r"<!--.*?-->", "", line).strip()
+    if not line:
+        return ""
+    while True:
+        stripped = re.sub(r"^(?:#{1,6}\s*|>\s*|[-*+]\s+|\d+[.)]\s+)", "", line).strip()
+        if stripped == line:
+            break
+        line = stripped
+    if not line or line in ("-", "*", "+", ">"):
+        return ""
+    line = _MD_IMAGE_RE.sub(r"\1", line)
+    line = _MD_LINK_RE.sub(r"\1", line)
+    line = _MD_REF_LINK_RE.sub(r"\1", line)
+    line = line.replace("`", "")
+    line = line.replace("**", "").replace("__", "").replace("~~", "")
+    line = line.replace("*", "")
+    line = re.sub(r"(?<!\w)_([^_]+)_(?!\w)", r"\1", line)
+    return " ".join(line.split())
 
 
 def release_notes(info: dict | None, limit: int = 600) -> str:
@@ -91,10 +135,7 @@ def release_notes(info: dict | None, limit: int = 600) -> str:
         return ""
     lines = []
     for raw in body.splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("<!--", "**Full Changelog**", "Full Changelog")):
-            continue
-        line = line.lstrip("#>*- ").strip()
+        line = _clean_markdown_line(raw)
         if line:
             lines.append(line)
     text = "\n".join(lines)
@@ -104,6 +145,22 @@ def release_notes(info: dict | None, limit: int = 600) -> str:
         text = cut[:newline] if newline > limit // 2 else cut
         text = text.rstrip() + "…"
     return text
+
+
+def _safe_release_url(raw) -> str:
+    """Ссылка на релиз только http/https и безопасная для вставки в HTML."""
+    url = str(raw or "").strip()
+    if not url:
+        return PAGE_URL
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return PAGE_URL
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return PAGE_URL
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return PAGE_URL
+    return html.escape(url, quote=True)
 
 
 def fetch_latest(timeout: float = TIMEOUT) -> dict:
@@ -123,46 +180,56 @@ def fetch_latest(timeout: float = TIMEOUT) -> dict:
     )
     try:
         with gd_net.open_url(request, timeout=timeout) as response:
-            data = json.loads(response.read().decode("utf-8", "replace"))
+            raw_body = response.read()
+        data = json.loads(raw_body.decode("utf-8", "replace"))
+        if not isinstance(data, dict):
+            return {"ok": False, "error": i18n.t(
+                "GitHub вернул неожиданный ответ (ожидался JSON-объект)")}
+
+        tag = str(data.get("tag_name") or "").strip()
+        if not tag:
+            return {"ok": False, "error": i18n.t("в ответе GitHub нет тега версии")}
+
+        # Ассеты нужны автообновлению: имя, ссылка, размер и sha256 от GitHub.
+        # Без них проверка умеет только открыть страницу релиза.
+        assets = []
+        raw_assets = data.get("assets")
+        if not isinstance(raw_assets, list):
+            raw_assets = []
+        for raw in raw_assets:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()
+            url = str(raw.get("browser_download_url") or "").strip()
+            if not name or not url:
+                continue
+            try:
+                size = int(raw.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            assets.append({
+                "name": name,
+                "url": url,
+                "size": max(0, size),
+                "digest": str(raw.get("digest") or "").strip(),
+            })
+
+        return {
+            "ok": True,
+            "tag": tag,
+            "name": str(data.get("name") or tag),
+            # описание релиза: показываем до обновления, а не после
+            "body": release_notes({"body": data.get("body")}),
+            "url": _safe_release_url(data.get("html_url")),
+            "published": str(data.get("published_at") or "")[:10],
+            "assets": assets,
+        }
     except urllib.error.HTTPError as exc:
         return {"ok": False, "error": i18n.t("GitHub ответил {v0}", v0=exc.code)}
     except urllib.error.URLError as exc:
         return {"ok": False, "error": i18n.t("нет связи: {v0}", v0=exc.reason)}
-    except (OSError, ValueError) as exc:  # таймаут, обрыв, неразобранный JSON
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # таймаут, обрыв (IncompleteRead/BadStatusLine), неразобранный JSON
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-
-    tag = str(data.get("tag_name") or "").strip()
-    if not tag:
-        return {"ok": False, "error": i18n.t("в ответе GitHub нет тега версии")}
-
-    # Ассеты нужны автообновлению: имя, ссылка, размер и sha256 от GitHub.
-    # Без них проверка умеет только открыть страницу релиза.
-    assets = []
-    for raw in data.get("assets") or []:
-        if not isinstance(raw, dict):
-            continue
-        name = str(raw.get("name") or "").strip()
-        url = str(raw.get("browser_download_url") or "").strip()
-        if not name or not url:
-            continue
-        try:
-            size = int(raw.get("size") or 0)
-        except (TypeError, ValueError):
-            size = 0
-        assets.append({
-            "name": name,
-            "url": url,
-            "size": max(0, size),
-            "digest": str(raw.get("digest") or "").strip(),
-        })
-
-    return {
-        "ok": True,
-        "tag": tag,
-        "name": str(data.get("name") or tag),
-        # описание релиза: показываем до обновления, а не после
-        "body": release_notes({"body": data.get("body")}),
-        "url": str(data.get("html_url") or PAGE_URL),
-        "published": str(data.get("published_at") or "")[:10],
-        "assets": assets,
-    }
+    except Exception as exc:  # noqa: BLE001 — контракт: наружу не бросать
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

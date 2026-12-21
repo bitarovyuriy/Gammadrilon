@@ -186,22 +186,29 @@ class HotkeysPanel(QWidget):
 
     def _validate(self) -> tuple[bool, str]:
         """Проверить каждое непустое сочетание до записи в конфиг."""
-        seen: dict[str, str] = {}
+        seen: dict[tuple[int, int], str] = {}
         for key, label in ACTIONS:
             spec = self._fields[key].text().strip().lower()
             if not spec:
                 continue          # пусто — законное «не назначено»
-            if gd_hotkeys.parse(spec) is None:
+            parsed = gd_hotkeys.parse(spec)
+            if parsed is None:
+                if gd_hotkeys.is_bare_printable(spec):
+                    return False, i18n.t(
+                        "«{v0}»: сочетание «{v1}» без модификатора перехватит печатную клавишу — "
+                        "добавьте ctrl, alt, shift или win",
+                        v0=i18n.t(label), v1=spec,
+                    )
                 return False, i18n.t(
                     "«{v0}»: не понимаю сочетание «{v1}». Примеры: ctrl+alt+k, page up, scroll lock.",
                     v0=i18n.t(label), v1=spec,
                 )
-            if spec in seen:
+            if parsed in seen:
                 return False, i18n.t(
                     "«{v0}» уже занято действием «{v1}».",
-                    v0=spec, v1=i18n.t(seen[spec]),
+                    v0=gd_hotkeys.describe(parsed), v1=i18n.t(seen[parsed]),
                 )
-            seen[spec] = label
+            seen[parsed] = label
         return True, ""
 
     def _save(self):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
+from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -46,6 +48,14 @@ import gd_theme as th  # noqa: E402
 import gd_i18n as i18n  # noqa: E402
 from gd_power_ui import make_card  # noqa: E402
 
+#: страховка панели, если host.reset_everything не позвал on_done
+RESET_TIMEOUT_MS = 300_000
+_HHMM_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+
+
+def _valid_hhmm(value: str) -> bool:
+    return bool(_HHMM_RE.fullmatch(value))
+
 
 class ExtraPanel(QWidget):
     """Набор карточек для вкладки «Утилиты». host — главное окно (для сброса и гаммы)."""
@@ -53,6 +63,10 @@ class ExtraPanel(QWidget):
     def __init__(self, host=None, parent=None):
         super().__init__(parent)
         self.host = host
+        self._reset_pending = False
+        self._reset_watchdog = QTimer(self)
+        self._reset_watchdog.setSingleShot(True)
+        self._reset_watchdog.timeout.connect(self._reset_timed_out)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
@@ -135,9 +149,9 @@ class ExtraPanel(QWidget):
         self.btn_import.clicked.connect(self._import)
         # заводские настройки: после экспериментов нужен чистый старт,
         # а прежний файл остаётся копией рядом
-        self.btn_reset = QPushButton(i18n.t("Сбросить к умолчанию"))
-        self.btn_reset.setObjectName("Segment")
-        self.btn_reset.clicked.connect(self._reset_all_settings)
+        self.btn_reset_defaults = QPushButton(i18n.t("Сбросить к умолчанию"))
+        self.btn_reset_defaults.setObjectName("Segment")
+        self.btn_reset_defaults.clicked.connect(self._reset_all_settings)
         self.btn_portable = QPushButton(i18n.t("Сделать портативным"))
         self.btn_portable.setObjectName("Segment")
         self.btn_portable.setToolTip(i18n.t(
@@ -154,7 +168,7 @@ class ExtraPanel(QWidget):
         self.btn_suitcase.setToolTip(i18n.t(
             "Папка с presets.json и portable.txt: перенести настройки на другой ПК."))
         self.btn_suitcase.clicked.connect(self._make_suitcase)
-        for index, button in enumerate((self.btn_export, self.btn_import, self.btn_reset,
+        for index, button in enumerate((self.btn_export, self.btn_import, self.btn_reset_defaults,
                                          self.btn_portable, self.btn_suitcase, self.btn_open_data)):
             r4.addWidget(button, index // 2, index % 2)
         c4.addLayout(r4)
@@ -237,6 +251,7 @@ class ExtraPanel(QWidget):
 
         if not ok:
             # запрос не принят системой: тост «0,5 мс» был бы выдуманным успехом
+            ExtraPanel._restore_timer_checkbox(self, on)
             self._set_status(
                 self.lbl_net,
                 i18n.t("Не удалось изменить точность таймера: система отказала "
@@ -253,6 +268,7 @@ class ExtraPanel(QWidget):
 
         if ms is None:
             # запрос мог пройти, но фактическое значение не читается: успех подтвердить нечем
+            ExtraPanel._restore_timer_checkbox(self, on)
             self._set_status(self.lbl_net, i18n.t(
                 "Точность таймера: запрос принят, но фактическое значение не подтвердилось — "
                 "считайте, что оно не изменилось."), ok=False)
@@ -294,6 +310,17 @@ class ExtraPanel(QWidget):
         gd_journal.record("timer", i18n.t("точность системного таймера"),
                           before, ms,
                           why=i18n.t("точность системного таймера"), source=i18n.t("утилиты"))
+
+    def _restore_timer_checkbox(self, on: bool):
+        """Вернуть галочку таймера, если запрос не подтверждён, не запуская сигнал заново."""
+        chk = getattr(self, "chk_timer", None)
+        if chk is None:
+            return
+        chk.blockSignals(True)
+        try:
+            chk.setChecked(not on)
+        finally:
+            chk.blockSignals(False)
 
     # -- сеть ----------------------------------------------------------------
     def _probe(self):
@@ -366,6 +393,16 @@ class ExtraPanel(QWidget):
         if self.host is None or not hasattr(self.host, "reset_everything"):
             self._set_status(self.lbl_prof, i18n.t("Сброс доступен из главного окна."), ok=False)
             return
+        if getattr(self, "_reset_pending", False) or getattr(self.host, "_reset_running", False):
+            self._set_status(
+                self.lbl_prof,
+                i18n.t("Сброс не выполнен") + " — " + i18n.t("занято: операция уже выполняется"),
+                ok=False,
+            )
+            return
+        if getattr(self.host, "is_quitting", False):
+            self._set_status(self.lbl_prof, i18n.t("Сброс не выполнен"), ok=False)
+            return
         ans = gd_dialog.confirm(
             self, i18n.t("Сбросить все изменения"),
             i18n.t("Вернуть питание CPU/GPU, DNS, правила, автоочистку, таймер и гамму к состоянию системы по умолчанию?"),
@@ -373,9 +410,37 @@ class ExtraPanel(QWidget):
         if not ans:
             return
         self._set_status(self.lbl_prof, i18n.t("Возвращаю изменения…"))
-        self.host.reset_everything(on_done=self._reset_finished)
+        self._reset_pending = True
+        try:
+            result = self.host.reset_everything(on_done=self._reset_finished)
+        except Exception as exc:  # noqa: BLE001 - исключение не должно оставлять вечный статус
+            self._reset_pending = False
+            self._set_status(self.lbl_prof, i18n.t("Ошибка: {v0}", v0=str(exc)), ok=False)
+            return
+        if not self._reset_pending:
+            return  # on_done пришёл синхронно, итог уже показан
+        if result is False:
+            self._reset_pending = False
+            self._set_status(self.lbl_prof, i18n.t("Сброс не выполнен"), ok=False)
+            return
+        # main.reset_everything при отказе (сброс уже идёт/выход) молча выходит;
+        # такие случаи выше отсечены по флагам окна, а таймер — страховка от
+        # молчаливого игнора on_done в другом host.
+        watchdog = getattr(self, "_reset_watchdog", None)
+        if watchdog is not None:
+            watchdog.start(RESET_TIMEOUT_MS)
+
+    def _reset_timed_out(self):
+        if not getattr(self, "_reset_pending", False):
+            return
+        self._reset_pending = False
+        self._set_status(self.lbl_prof, i18n.t("Сброс не выполнен"), ok=False)
 
     def _reset_finished(self, report):
+        self._reset_pending = False
+        watchdog = getattr(self, "_reset_watchdog", None)
+        if watchdog is not None:
+            watchdog.stop()
         text = i18n.t("Сброшено: {v0}", v0=", ".join(report.get("done") or []))
         if report.get("errors"):
             text += ". " + "; ".join(report["errors"])
@@ -474,10 +539,25 @@ class ExtraPanel(QWidget):
     # -- тихий час -----------------------------------------------------------
     def _quiet_changed(self, *_):
         q = gd_profiles.load_quiet()
+        start = self.ed_start.text().strip() or "23:00"
+        end = self.ed_end.text().strip() or "08:00"
+        if not (_valid_hhmm(start) and _valid_hhmm(end)):
+            # файл не трогаем; галочку возвращаем к сохранённому состоянию
+            self.chk_quiet.blockSignals(True)
+            self.chk_quiet.setChecked(bool(q.get("enabled")))
+            self.chk_quiet.blockSignals(False)
+            self._set_status(
+                self.lbl_quiet,
+                i18n.t("Ошибка: {v0}", v0=i18n.t("ЧЧ:ММ, например 23:30")),
+                ok=False,
+            )
+            return
         q["enabled"] = self.chk_quiet.isChecked()
-        q["start"] = self.ed_start.text().strip() or "23:00"
-        q["end"] = self.ed_end.text().strip() or "08:00"
-        q["applied"] = False
+        q["start"] = start
+        q["end"] = end
+        # applied не сбрасываем: пока окно применено (в том числе после снятия
+        # галочки или правки расписания), main._quiet_tick должен сам вернуть
+        # прежние яркость и ЭКО и не перезаписать _quiet_prev тихими значениями.
         saved = gd_profiles.save_quiet(q)
         self.refresh()
         if not saved:

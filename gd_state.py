@@ -28,10 +28,10 @@ _REPLACE_LOCK = Lock()
 
 def write_text_atomic(path: str | Path, text: str) -> bool:
     """Записать текст атомарно. False — не получилось (файл не тронут)."""
-    path = Path(path)
     tmp = None
 
     try:
+        path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                          prefix=path.name + ".", suffix=".tmp", delete=False) as file:
@@ -42,7 +42,7 @@ def write_text_atomic(path: str | Path, text: str) -> bool:
         with _REPLACE_LOCK:
             os.replace(tmp, path)
         return True
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, TypeError):
         try:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
@@ -53,7 +53,11 @@ def write_text_atomic(path: str | Path, text: str) -> bool:
 
 def write_json_atomic(path: str | Path, data, indent: int = 2) -> bool:
     """Записать JSON атомарно (см. write_text_atomic)."""
-    return write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=indent))
+    try:
+        text = json.dumps(data, ensure_ascii=False, indent=indent)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return False
+    return write_text_atomic(path, text)
 
 
 def read_json(path: str | Path, default=None):

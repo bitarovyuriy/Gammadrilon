@@ -35,11 +35,14 @@ GPU_TTL_TRAY = 20.0
 #: если GPU не отвечает N раз подряд — уходим в редкий опрос (нет NVIDIA и т.п.)
 GPU_MISS_LIMIT = 3
 GPU_TTL_IDLE = 30.0
+#: сколько раз подряд CPU-сенсоры могут упасть, прежде чем снимок CPU станет пустым
+CPU_MISS_LIMIT = 3
 #: шаг цикла: мельче, чем самый короткий TTL
 _TICK = 0.5
 _TICK_TRAY = 1.0
 
 _lock = threading.Lock()
+_start_lock = threading.Lock()
 _state: dict = {"cpu": None, "ram": None, "gpu": None, "dns": None}
 _ts: dict = {"cpu": 0.0, "gpu": 0.0, "dns": 0.0}
 _thread: threading.Thread | None = None
@@ -47,6 +50,8 @@ _wake = threading.Event()
 _stop = threading.Event()
 _gpu_miss = 0                 # сколько раз подряд nvidia-smi не ответил
 _gpu_last_success = 0.0
+_cpu_miss = 0                 # сколько раз подряд не удалось снять CPU/RAM
+_cpu_last_success = 0.0
 _activity = {"visible": True, "gpu_focus": False}
 _dns_request = False          # кто-то попросил разово прочитать DNS (см. request_dns)
 _closing = False
@@ -66,22 +71,24 @@ _EMPTY = {
 def start() -> None:
     """Запустить фоновой сборщик метрик (идемпотентно)."""
     global _thread
-    if _closing:
-        return
-    if _thread is not None and _thread.is_alive():
-        return
-    _stop.clear()
-    _thread = threading.Thread(target=_loop, name="gd-metrics", daemon=True)
-    _thread.start()
+    with _start_lock:
+        if _closing:
+            return
+        if _thread is not None and _thread.is_alive():
+            return
+        _stop.clear()
+        _thread = threading.Thread(target=_loop, name="gd-metrics", daemon=True)
+        _thread.start()
 
 
 def stop(timeout: float = 2.0) -> None:
     """Остановить сборщик (вызывается при выходе приложения)."""
     global _closing
-    _closing = True
-    _stop.set()
-    _wake.set()
-    t = _thread
+    with _start_lock:
+        _closing = True
+        _stop.set()
+        _wake.set()
+        t = _thread
     if t is not None and t.is_alive():
         t.join(timeout)
 
@@ -94,6 +101,8 @@ def snapshot() -> dict:
         snap["ts"] = dict(_ts)
         if _gpu_miss >= GPU_MISS_LIMIT:
             snap["gpu"] = None
+        if _cpu_miss >= CPU_MISS_LIMIT:
+            snap["cpu"] = None
     return snap
 
 
@@ -125,6 +134,16 @@ def gpu_status() -> dict:
         available = _state["gpu"] is not None and _gpu_miss < GPU_MISS_LIMIT
         return {"state": _state["gpu"], "age": age, "available": available,
                 "stale": not available or _gpu_miss > 0 or age is None or age > max(GPU_TTL_TRAY * 2, 10)}
+
+
+def cpu_status() -> dict:
+    """Состояние источника CPU отдельно от последнего удачного снимка."""
+    start()
+    with _lock:
+        age = None if _cpu_last_success <= 0 else max(0, time.monotonic() - _cpu_last_success)
+        available = _state["cpu"] is not None and _cpu_miss < CPU_MISS_LIMIT
+        return {"state": _state["cpu"], "age": age, "available": available,
+                "stale": not available or _cpu_miss > 0 or age is None or age > max(CPU_TTL_TRAY * 2, 10)}
 
 
 def _record_gpu(state, now):
@@ -235,8 +254,18 @@ def _ttls() -> tuple[float, float, float]:
     return CPU_TTL_TRAY, GPU_TTL_TRAY, _TICK_TRAY
 
 
+def _dns_valid(st: object) -> bool:
+    """Пригоден ли ответ gd_dns.current_state для кэша.
+
+    Сбой чтения даёт ``{'mode': None, 'servers': []}`` (или бросает): такие
+    данные не должны затирать последний известный DNS и его возраст.
+    """
+    return (isinstance(st, dict) and bool(st)
+            and (st.get("mode") is not None or bool(st.get("servers"))))
+
+
 def _loop() -> None:
-    global _dns_request
+    global _dns_request, _cpu_miss, _cpu_last_success
 
     from gd_sensors import CpuSensors, ram_usage
 
@@ -244,28 +273,43 @@ def _loop() -> None:
 
     while not _stop.is_set():
         now = time.monotonic()
+        # Снимаем пробуждение ДО чтения флагов под lock: иначе request_dns(),
+        # пришедший между чтением и clear(), потеряет _wake и запрос повиснет до tick.
+        _wake.clear()
         with _lock:
             due = {k: now - _ts[k] for k in ("cpu", "gpu")}
             dns_wanted, _dns_request = _dns_request, False
-        _wake.clear()
 
         cpu_ttl, gpu_ttl, tick = _ttls()
         if _gpu_miss >= GPU_MISS_LIMIT:
             gpu_ttl = GPU_TTL_IDLE          # GPU нет — не дёргаем nvidia-smi зря
 
         if due["cpu"] >= cpu_ttl:
+            sample = None
             try:
                 if sensors is None:
                     sensors = CpuSensors()
                 sample = sensors.sample()
-                ram_pct = ram_usage()
             except Exception:  # noqa: BLE001
-                sample, ram_pct = None, None
+                sample = None
+            ram_ok = False
+            ram_pct = None
+            try:
+                ram_pct = ram_usage()
+                ram_ok = True
+            except Exception:  # noqa: BLE001
+                pass
             with _lock:
                 if sample is not None:
                     _state["cpu"] = sample
-                _state["ram"] = ram_pct
-                _ts["cpu"] = now
+                    _ts["cpu"] = now
+                    _cpu_last_success = now
+                    _cpu_miss = 0
+                else:
+                    # Старый снимок не становится свежее от неудачного чтения.
+                    _cpu_miss = _cpu_miss + 1 if _cpu_miss < CPU_MISS_LIMIT else _cpu_miss
+                if ram_ok:
+                    _state["ram"] = ram_pct
 
         if due["gpu"] >= gpu_ttl:
             try:
@@ -283,10 +327,10 @@ def _loop() -> None:
                 st = gd_dns.current_state()
             except Exception:  # noqa: BLE001
                 st = None
-            with _lock:
-                if st:
-                    _state["dns"] = st
-                _ts["dns"] = now
+            if isinstance(st, dict) and _dns_valid(st):
+                with _lock:
+                    _state["dns"] = dict(st)
+                    _ts["dns"] = now
 
         _wake.wait(tick)
 
