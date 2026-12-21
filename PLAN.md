@@ -69,6 +69,14 @@
 
 ## Сделано
 
+### 2026-12-21 — остатки ревью 3.6.3 и аудит 3.6.6 (локальные коммиты)
+
+| Что | Файлы | Проверка |
+|---|---|---|
+| Закрыты остатки ревью 3.6.3: К1 (проверка владельца named pipe в CPU-канале), К3 (DDC: сохранённый второй монитор), К4 (нет границ мощности — контролы отключены), К6 (отложенный первый клик CS2), К9 (откат zapret с подготовкой архива до остановки и восстановлением запуска), З1–З3, З6–З8, М1–М2 (обращения на «вы», EN-переводы). | `gd_power_ui.py`, `gd_dashboard_ui.py`, `gd_gpu_ui.py`, `gd_hotkeys_ui.py`, `gd_rules_ui.py`, `gd_zapret_ui.py`, `gd_utils_ui.py`, `gd_i18n.py`, `main.py` | Новые тесты `test_power_pipe_identity.py`, `test_main_ddc_lifecycle.py`, `test_zapret_rollback_gamefilter.py`, `test_hotkeys_save_m2.py` и др.; `pytest` код 0, 1 skipped. |
+| Исправлены находки аудита: HDR-структура 32 байта, устойчивость журнала и локализация видов, валидация правил/профилей и quiet_hour, DNS-кэш и устаревшие датчики, жизненный цикл `gd_bg.Periodic`, ошибки фоновых вызовов в DNS/диагностике, голые печатные хоткеи и дубли, откат питания при удалённой исходной схеме, проверка владельца PID в `gd_rollback`, привилегия сжатия памяти и закрытие `MemorySensors`, санитизация имён ассетов и HTTPS в обновлении, сетевые HTTPError/таймауты, онбординг без падения QThread. | `gd_net.py`, `gd_update.py`, `gd_autoupdate.py`, `gd_rules.py`, `gd_profiles.py`, `gd_journal.py`, `gd_journal_ui.py`, `gd_metrics.py`, `gd_sensors.py`, `gd_bg.py`, `gd_diagnose_ui.py`, `gd_dns_ui.py`, `gd_hotkeys.py`, `gd_power.py`, `gd_rollback.py`, `gd_memory.py`, `gd_display.py`, `gd_paths.py`, `gd_state.py`, `gd_extra_ui.py`, `gd_onboarding.py`, `gd_utils_ui.py`, `gd_i18n.py`, `main.py` | Полный `pytest` код 0 (1 skipped); `GD_SMOKE=1` пройден; `tools/pages_check.py` (ru/en/no-sensors), `utils_check.py` (ru/en), `lang_check.py`, `a11y_check.py` — код 0; `ruff` чисто. |
+| Итоговые документы смены: план, журнал, отчёт | `docs/roadmap-night.md`, `docs/night-brief.md`, `docs/night-log.md`, `docs/night-report-2026-12-19.md` | — |
+
 ### 2026-11-15 — CS2, игровой буст, Bufferbloat и TLS
 
 | Что | Файлы | Проверка |
