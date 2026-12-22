@@ -108,6 +108,7 @@ def test_profile_applies_when_metrics_are_empty(monkeypatch):
 
     assert page._applied == [({"pl": 340}, "game")]
     assert page.sl_pl.value == 340
+    assert gd_gpu_ui.GpuWidget.profile_failure(page) is None
 
 
 def test_profile_reports_when_driver_is_silent(monkeypatch):
@@ -127,6 +128,7 @@ def test_profile_reports_when_driver_is_silent(monkeypatch):
     assert page._applied == []
     assert page._status and page._status[0][1] is False
     assert page.profile_result.events == [("max", False)]
+    assert gd_gpu_ui.GpuWidget.profile_failure(page)["category"] == "driver"
 
 
 def test_busy_apply_is_not_reported_as_success(monkeypatch):
@@ -141,3 +143,4 @@ def test_busy_apply_is_not_reported_as_success(monkeypatch):
 
     result = gd_gpu_ui.GpuWidget.apply_profile(page, "quiet")
     assert result is False
+    assert gd_gpu_ui.GpuWidget.profile_failure(page)["category"] == "busy"

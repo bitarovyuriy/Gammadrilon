@@ -104,4 +104,5 @@ def test_profile_rejected_when_driver_reports_no_bounds(monkeypatch):
     assert result is False
     assert events == [("game", False)]
     assert "границы" in page.bottom_status.text()
+    assert gd_gpu_ui.GpuWidget.profile_failure(page)["category"] == "driver"
     page.deleteLater()
