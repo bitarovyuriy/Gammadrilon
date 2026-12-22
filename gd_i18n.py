@@ -2618,6 +2618,13 @@ DIRECT: dict[str, str] = {
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
     "Режим не переключён: {v0}": "Mode not switched: {v0}",
+    # --- мониторы: подпись ползунка DDC и привязка к экрану ---
+    "Экран: {v0}": "Screen: {v0}",
+    "Выберите экран": "Select a screen",
+    "Сохранённый экран не найден — выберите экран из списка.":
+        "The saved screen was not found — select a screen from the list.",
+    "Действует на все экраны: программная коррекция изображения.":
+        "Applies to all screens: software image correction.",
     # --- сведения Windows о цвете (не калибровка) ---
     "Состояние цвета (Windows)": "Color status (Windows)",
     "Сведения Windows: HDR, ночной свет и назначенный профиль. Это не калибровка монитора.":

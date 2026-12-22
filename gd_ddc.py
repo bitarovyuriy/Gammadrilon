@@ -32,6 +32,79 @@ _user32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), _MONITO
 _user32.EnumDisplayMonitors.restype = wt.BOOL
 
 
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+        ("szDevice", wt.WCHAR * 32),
+    ]
+
+
+class _DISPLAY_DEVICEW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wt.DWORD),
+        ("DeviceName", wt.WCHAR * 32),
+        ("DeviceString", wt.WCHAR * 128),
+        ("StateFlags", wt.DWORD),
+        ("DeviceID", wt.WCHAR * 128),
+        ("DeviceKey", wt.WCHAR * 128),
+    ]
+
+
+_user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+_user32.GetMonitorInfoW.restype = wt.BOOL
+_user32.EnumDisplayDevicesW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+_user32.EnumDisplayDevicesW.restype = wt.BOOL
+
+
+def _monitor_device_id(handle) -> str:
+    """ID устройства монитора (EDID/PnP), а не позиция в списке.
+
+    Один и тот же экран после переподключения может оказаться другим по счёту;
+    ``DeviceID`` (MONITOR\\VEN...\\...) остаётся тем же. Если Windows не отдала
+    его, вернуть пустую строку — привязка пойдёт по описанию.
+    """
+    try:
+        info = _MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(info)
+        if not _user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+            return ""
+        device = _DISPLAY_DEVICEW()
+        device.cb = ctypes.sizeof(device)
+        if _user32.EnumDisplayDevicesW(info.szDevice, 0, ctypes.byref(device), 0):
+            return str(device.DeviceID or "").strip()
+        return str(info.szDevice or "").strip()
+    except Exception:  # noqa: BLE001 — привязка не должна ронять поиск яркости
+        return ""
+
+
+def monitor_key(monitor, monitors=None) -> str:
+    """Стабильный ключ настройки для конкретного монитора.
+
+    Устройство важнее описания; при отсутствии и того и другого ключа нет —
+    настройку нельзя безопасно переносить на другой экран.
+    """
+    device = str(getattr(monitor, "device_id", "") or "").strip().casefold()
+    description = str(getattr(monitor, "description", "") or "").strip().casefold()
+    base = device or description
+    if not base:
+        return ""
+    if monitors is None:
+        return base
+    same = []
+    for item in monitors:
+        item_device = str(getattr(item, "device_id", "") or "").strip().casefold()
+        item_description = str(getattr(item, "description", "") or "").strip().casefold()
+        if (item_device or item_description) == base:
+            same.append(item)
+    if len(same) > 1 and any(item is monitor for item in same):
+        position = next(i + 1 for i, item in enumerate(same) if item is monitor)
+        return f"{base}#{position}"
+    return base
+
+
 class _PhysicalMonitor(ctypes.Structure):
     _fields_ = [("handle", wt.HANDLE), ("description", wt.WCHAR * 128)]
 
@@ -68,6 +141,7 @@ class Monitor:
         self._lib = lib
         self._handle = handle
         self.description = description
+        self.device_id = ""
         self.index = index
         self._min = 0
         self._max = 100
@@ -154,18 +228,24 @@ class Ddc:
         if not _user32.EnumDisplayMonitors(None, None, collect, 0):
             self.problem = "мониторы не найдены"
             return False
-        physical = []
+        physical: list[tuple[_PhysicalMonitor, str]] = []
         for handle in logical:
             count = wt.DWORD()
             if not self._lib.GetNumberOfPhysicalMonitorsFromHMONITOR(handle, ctypes.byref(count)):
                 continue
             raw = (_PhysicalMonitor * count.value)()
             if count.value and self._lib.GetPhysicalMonitorsFromHMONITOR(handle, count.value, raw):
-                physical.extend(raw)
+                device_id = _monitor_device_id(handle)
+                physical.extend((item, device_id) for item in raw)
         self._count = len(physical)
-        self._raw = (_PhysicalMonitor * self._count)(*physical)
-        self.monitors = [Monitor(self._lib, item.handle, item.description, i)
-                         for i, item in enumerate(physical)]
+        self._raw = (_PhysicalMonitor * self._count)()
+        for i, (item, _device) in enumerate(physical):
+            self._raw[i] = item
+        monitors = [Monitor(self._lib, item.handle, item.description, i)
+                    for i, (item, _device) in enumerate(physical)]
+        for monitor, (_item, device) in zip(monitors, physical):
+            monitor.device_id = device
+        self.monitors = monitors
         if not self.monitors:
             self.problem = "дескрипторы мониторов не получены"
             return False

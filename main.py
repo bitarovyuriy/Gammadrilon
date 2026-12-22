@@ -588,8 +588,8 @@ SETTINGS_NOT_TRANSFERABLE = ("first_run_done", "updates_last_check", "last_boot_
                              # мониторе окно окажется больше рабочего стола
                              "window_size", "window_maximized",
                              # выбор монитора — про конкретную машину: на другой
-                             # индекс укажет в пустоту
-                             "ddc_monitor")
+                             # индекс укажет в пустоту; ключ устройства — тем более
+                             "ddc_monitor", "ddc_monitor_key")
 
 
 def _good_copy_path(path: Path) -> Path:
@@ -2190,6 +2190,11 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         self.bind_text(adv_title, "Точная настройка")
         adv_title.setObjectName("SectionTitle")
         advanced_layout.addWidget(adv_title)
+        gamma_scope = QLabel()
+        self.bind_text(gamma_scope, "Действует на все экраны: программная коррекция изображения.")
+        gamma_scope.setObjectName("CardHint")
+        gamma_scope.setWordWrap(True)
+        advanced_layout.addWidget(gamma_scope)
 
         self.brightness_row, self.brightness_slider, self.brightness_value = self.make_slider_row(
             "Яркость",

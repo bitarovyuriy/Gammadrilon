@@ -81,6 +81,45 @@ def usable_monitors(ddc) -> list:
     return [item for item in monitors if getattr(item, "supported", False)]
 
 
+def monitor_title(monitor, index: int = 0) -> str:
+    """Человеческое имя экрана для подсказки и выпадашки."""
+    description = str(getattr(monitor, "description", "") or "").strip()
+    if description:
+        return description
+    return i18n.t("Монитор {v0}", v0=int(index) + 1)
+
+
+def monitor_hint_text(monitor, index: int = 0) -> str:
+    """Подпись ползунка: какой именно экран он сейчас регулирует."""
+    return i18n.t("Экран: {v0}", v0=monitor_title(monitor, index))
+
+
+def ddc_key(monitor, usable) -> str:
+    """Ключ настройки выбранного экрана (устройство, иначе описание)."""
+    return gd_ddc.monitor_key(monitor, usable)
+
+
+def ddc_select_index(usable, settings) -> int | None:
+    """Индекс сохранённого экрана; ``None`` — он не найден среди подключённых.
+
+    Сохранённый ключ модели важнее старого индекса: после переподключения
+    порядок экранов меняется, и индекс указывал бы на чужой монитор. Если
+    сохранённого ключа нет (старый конфиг), работает прежний индекс.
+    """
+    if not usable:
+        return None
+    saved_key = str((settings or {}).get("ddc_monitor_key") or "").strip().casefold()
+    if saved_key:
+        for index, monitor in enumerate(usable):
+            if ddc_key(monitor, usable).casefold() == saved_key:
+                return index
+        return None
+    if len(usable) == 1:
+        return 0
+    saved = safe_int((settings or {}).get("ddc_monitor"), 0)
+    return saved if 0 <= saved < len(usable) else 0
+
+
 def remember_gamma(host, request, result):
     """Одно действие на всю анимацию, без записей каждого промежуточного кадра."""
     if request.intermediate:
@@ -810,6 +849,17 @@ class GammaControls:
         # второй экран, а ползунок правит первый
         picked = self._picked_ddc_monitor(ddc)
         if picked is None:
+            if usable_monitors(ddc):
+                # Сохранённый экран не найден среди подключённых (другая
+                # модель/переподключение): не подставляем чужой монитор молча
+                # и не применяем к нему пресет; пусть человек выберет экран.
+                self._ddc_monitor = None
+                self._ddc_pending = None
+                self._ddc_last_ok = None
+                self.ddc_slider.setEnabled(False)
+                self.bind_text(self.ddc_hint,
+                               "Сохранённый экран не найден — выберите экран из списка.")
+                return
             self._ddc_failed(ddc.problem)
             return
         if picked is not monitor or level is None:
@@ -823,10 +873,7 @@ class GammaControls:
         self.ddc_slider.blockSignals(False)
         self.set_value_text(self.ddc_value, int(level), "%")
         self.ddc_slider.setEnabled(True)
-        if monitor.description:
-            self.bind_text(self.ddc_hint, monitor.description)
-        else:
-            self.bind_text(self.ddc_hint, "яркость самой матрицы по DDC/CI")
+        self.bind_text(self.ddc_hint, monitor_hint_text(monitor, getattr(monitor, "index", 0)))
 
     def _activate_ddc_monitor(self: MainWindow, monitor) -> None:
         """Выбрать монитор и прочитать его яркость в фоне (единый путь)."""
@@ -843,43 +890,55 @@ class GammaControls:
         Один монитор — список прячем: выбирать нечего.
         """
         usable = usable_monitors(ddc)
+        settings = self.config.get("settings") or {}
         # сигналы молчат на всю пересборку, включая восстановление сохранённого
         # индекса: иначе setCurrentIndex звал бы обработчик выбора пользователя
         # и запускал второе чтение яркости
         self.ddc_pick.blockSignals(True)
         try:
             self.ddc_pick.clear()
-            for monitor in usable:
-                self.ddc_pick.addItem(
-                    monitor.description or i18n.t("Монитор {v0}", v0=len(usable)))
-            if len(usable) > 1:
-                saved = int((self.config.get("settings") or {}).get("ddc_monitor") or 0)
-                index = saved if 0 <= saved < len(usable) else 0
-                self.ddc_pick.setCurrentIndex(index)
+            if not usable:
+                self.ddc_pick.setVisible(False)
+                return
+            for index, monitor in enumerate(usable):
+                self.ddc_pick.addItem(monitor_title(monitor, index))
+            selected = ddc_select_index(usable, settings)
+            if selected is None:
+                # ключ сохранён, но такого экрана нет: не выбираем чужую модель
+                # сами — показываем список и ждём явного выбора человека
+                self.ddc_pick.setCurrentIndex(-1)
+                if hasattr(self.ddc_pick, "setPlaceholderText"):
+                    self.ddc_pick.setPlaceholderText(i18n.t("Выберите экран"))
                 self.ddc_pick.setVisible(True)
             else:
-                self.ddc_pick.setVisible(False)
+                self.ddc_pick.setCurrentIndex(selected)
+                self.ddc_pick.setVisible(len(usable) > 1)
         finally:
             self.ddc_pick.blockSignals(False)
 
     def _picked_ddc_monitor(self: MainWindow, ddc):
-        """Монитор, выбранный в списке (или единственный доступный)."""
+        """Монитор, выбранный в списке; ``None`` — выбор ещё не сделан."""
         usable = usable_monitors(ddc)
         if not usable:
             return None
         index = int(self.ddc_pick.currentIndex())
-        if len(usable) > 1 and 0 <= index < len(usable):
+        if 0 <= index < len(usable):
             return usable[index]
-        return usable[0]
+        return None
 
     def on_ddc_monitor_picked(self: MainWindow, index: int) -> None:
         """Переключились на другой монитор: читаем его яркость, не гадаем."""
         monitors = usable_monitors(self._ddc)
         if not (0 <= int(index) < len(monitors)):
             return
-        self.config.setdefault("settings", {})["ddc_monitor"] = int(index)
+        monitor = monitors[int(index)]
+        settings = self.config.setdefault("settings", {})
+        settings["ddc_monitor"] = int(index)
+        key = ddc_key(monitor, monitors)
+        if key:
+            settings["ddc_monitor_key"] = key
         self._save_config()
-        self._activate_ddc_monitor(monitors[int(index)])
+        self._activate_ddc_monitor(monitor)
 
     def _ddc_level_read(self: MainWindow, result) -> None:
         if not isinstance(result, tuple) or len(result) != 2:
@@ -900,7 +959,8 @@ class GammaControls:
         self.ddc_slider.setEnabled(True)
         monitor = self._ddc_monitor
         self.bind_text(self.ddc_hint,
-                       monitor.description if monitor and monitor.description
+                       monitor_hint_text(monitor, getattr(monitor, "index", 0))
+                       if monitor is not None
                        else "яркость самой матрицы по DDC/CI")
 
     def _ddc_failed(self: MainWindow, reason: str):

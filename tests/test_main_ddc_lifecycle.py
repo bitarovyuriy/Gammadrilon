@@ -111,7 +111,7 @@ def test_saved_second_ddc_monitor_is_selected_and_gets_async_brightness(monkeypa
     assert host._ddc_pending == 73
     assert host.ddc_slider.value() == 73
     assert host.ddc_slider.isEnabled()
-    assert host.ddc_hint.text() == "Второй"
+    assert host.ddc_hint.text() == "Экран: Второй"
     assert second.reads == 1
     assert first.reads == 1
 
@@ -152,6 +152,7 @@ def test_ddc_combo_choice_reads_selected_monitor(monkeypatch):
     host.ddc_pick.setCurrentIndex(1)
 
     assert host.config["settings"]["ddc_monitor"] == 1
+    assert host.config["settings"]["ddc_monitor_key"] == "второй"
     assert host.saved == 1
     assert host._ddc_monitor is second
     assert len(jobs) == 1
@@ -160,7 +161,7 @@ def test_ddc_combo_choice_reads_selected_monitor(monkeypatch):
     jobs[0][1]((monitor, level))
     assert host.ddc_slider.value() == 80
     assert host.ddc_slider.isEnabled()
-    assert host.ddc_hint.text() == "Второй"
+    assert host.ddc_hint.text() == "Экран: Второй"
 
 
 # --- З6: жизненный цикл внутренних разделов «Утилит» -------------------------
