@@ -27,6 +27,7 @@ from PyQt5.QtCore import Qt  # noqa: E402
 from PyQt5.QtWidgets import (  # noqa: E402
     QApplication,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -102,6 +103,14 @@ def _fmt_date(ts) -> str:
     return time.strftime("%d.%m.%Y", time.localtime(ts))
 
 
+def _fmt_clock(ts) -> str:
+    if not ts:
+        return "—"
+    import time
+
+    return time.strftime("%H:%M:%S", time.localtime(float(ts)))
+
+
 class ZapretWidget(QWidget):
     """Экран «Обход DPI»: путь, статус, стратегии, тумблеры, журнал winws."""
 
@@ -122,6 +131,8 @@ class ZapretWidget(QWidget):
                         "release": {}, "checked_at": None, "cached": False, "error": None}
         self._update_progress = ""
         self._gf_editing = False
+        self._access_busy = False      # идёт проверка доступности целей
+        self._access_context: dict = {}  # контекст обхода на момент запуска проверки
         # прошлый запуск приложения мог закрыться вместе с winws — это не «он
         # умер сам»: снимаем наследство молча, см. gd_zapret.forget_previous_run
         gd_zapret.forget_previous_run()
@@ -297,13 +308,13 @@ class ZapretWidget(QWidget):
         self.btn_recon.setObjectName("Segment")
         self.btn_recon.clicked.connect(self._recon)
         brow.addWidget(self.btn_recon, 1, 0)
-        self.btn_probe = QPushButton(i18n.t("Проверить доступ"))
-        self.btn_probe.setObjectName("Segment")
-        self.btn_probe.setToolTip(i18n.t(
+        self.btn_access = QPushButton(i18n.t("Проверить доступ"))
+        self.btn_access.setObjectName("Segment")
+        self.btn_access.setToolTip(i18n.t(
             "Проверить Discord, YouTube, Google и Cloudflare через текущий обход. "
             "Ничего не меняет — только сеть."))
-        self.btn_probe.clicked.connect(self._probe)
-        brow.addWidget(self.btn_probe, 1, 1)
+        self.btn_access.clicked.connect(self._probe)
+        brow.addWidget(self.btn_access, 1, 1)
         self.btn_svc = QPushButton(i18n.t("service.bat…"))
         self.btn_svc.setObjectName("Segment")
         self.btn_svc.setToolTip(i18n.t(
@@ -318,6 +329,14 @@ class ZapretWidget(QWidget):
         self.status.setObjectName("Hint")
         self.status.setWordWrap(True)
         lay2.addWidget(self.status)
+        self.lbl_active = QLabel("")
+        self.lbl_active.setObjectName("Hint")
+        self.lbl_active.setWordWrap(True)
+        lay2.addWidget(self.lbl_active)
+        self.lbl_access = QLabel("")
+        self.lbl_access.setObjectName("Hint")
+        self.lbl_access.setWordWrap(True)
+        lay2.addWidget(self.lbl_access)
         root.addWidget(card2)
 
         # --- стратегии ------------------------------------------------------
@@ -334,13 +353,13 @@ class ZapretWidget(QWidget):
 
         # перебор стратегий: проба идёт через компаньон — winws.exe требует прав
         prow_probe = QHBoxLayout()
-        self.btn_probe = QPushButton(i18n.t("Подобрать стратегию"))
-        self.btn_probe.setObjectName("Segment")
-        self.btn_probe.setToolTip(i18n.t(
+        self.btn_strategy_probe = QPushButton(i18n.t("Подобрать стратегию"))
+        self.btn_strategy_probe.setObjectName("Segment")
+        self.btn_strategy_probe.setToolTip(i18n.t(
             "Прогоняет стратегии по очереди и оставляет те, где TLS проходит. "
             "Каждая проба — несколько секунд без обхода."))
-        self.btn_probe.clicked.connect(self._strategies_probe)
-        prow_probe.addWidget(self.btn_probe)
+        self.btn_strategy_probe.clicked.connect(self._strategies_probe)
+        prow_probe.addWidget(self.btn_strategy_probe)
         self.lbl_probe = QLabel("")
         self.lbl_probe.setObjectName("Hint")
         self.lbl_probe.setWordWrap(True)
@@ -374,6 +393,20 @@ class ZapretWidget(QWidget):
         frow.addWidget(self.chk_ipset)
         frow.addStretch(1)
         lay4.addLayout(frow)
+
+        wsrow = QHBoxLayout()
+        wsrow.addWidget(QLabel(i18n.t("YouTube WS")))
+        self.cmb_youtube_ws = QComboBox()
+        self.cmb_youtube_ws.setMinimumWidth(180)
+        self.cmb_youtube_ws.activated[int].connect(self._on_youtube_ws_activated)
+        wsrow.addWidget(self.cmb_youtube_ws)
+        self.lbl_youtube_ws = QLabel(i18n.t(
+            "Режим из utils\\youtube_ws.enabled. При работающем обходе смена режима "
+            "переосваивает стратегию и перезапускает winws (или переустанавливает службу)."))
+        self.lbl_youtube_ws.setObjectName("Hint")
+        self.lbl_youtube_ws.setWordWrap(True)
+        wsrow.addWidget(self.lbl_youtube_ws, 1)
+        lay4.addLayout(wsrow)
 
         portrow = QGridLayout()
         portrow.addWidget(QLabel(i18n.t("TCP-порты")), 0, 0)
@@ -1214,6 +1247,79 @@ class ZapretWidget(QWidget):
                             "после перезапуска остановить его из окна не получится."), False
 
 
+    def _strategy_name(self, sid, snap) -> str:
+        for st in snap.get("strategies") or []:
+            if str(st.get("id")) == str(sid):
+                return str(st.get("name") or sid)
+        return str(sid)
+
+    def _access_text(self, access) -> str:
+        if self._access_busy:
+            return i18n.t("Проверка доступа…")
+        if not isinstance(access, dict):
+            return i18n.t("Доступ: не проверялся")
+        total = int(access.get("total") or 0)
+        passed = int(access.get("passed") or 0)
+        if total <= 0:
+            return i18n.t("Доступ: не проверялся")
+        if passed == total:
+            head = i18n.t("Доступ проходит: {v0}/{v1}", v0=passed, v1=total)
+        elif passed > 0:
+            head = i18n.t("Доступ проходит частично: {v0}/{v1}", v0=passed, v1=total)
+        else:
+            head = i18n.t("Доступ не проходит: {v0}/{v1}", v0=passed, v1=total)
+        ctx = access.get("context") or {}
+        if ctx.get("source") == "off":
+            head += "  ·  " + i18n.t("проверено без обхода (напрямую)")
+        if access.get("stale"):
+            head += "  ·  " + i18n.t("результат устарел")
+        if access.get("checked_at"):
+            head += "  ·  " + _fmt_clock(access["checked_at"])
+        return head
+
+    def _access_tooltip(self, access) -> str:
+        if not isinstance(access, dict):
+            return ""
+        failed = [str(item.get("name") or "?")
+                  for item in access.get("results") or [] if not item.get("ok")]
+        if failed:
+            return i18n.t("не ответили: {v0}", v0=", ".join(failed[:5]))
+        return i18n.t("все цели ответили") if access.get("total") else ""
+
+    def _sync_youtube_ws(self, ws: dict, editable: bool) -> None:
+        """Показать в выпадающем списке режим YouTube WS из service.bat."""
+        combo = self.cmb_youtube_ws
+        modes = [str(item) for item in ws.get("modes") or []]
+        supported = bool(ws.get("supported")) and bool(modes)
+        mode = ws.get("mode")
+        combo.blockSignals(True)
+        try:
+            if not supported:
+                combo.clear()
+                combo.addItem(i18n.t("формат service.bat не распознан"), None)
+                combo.setCurrentIndex(0)
+                combo.setEnabled(False)
+                combo.setToolTip(i18n.t("формат service.bat не распознан: режимы YouTube WS неизвестны"))
+                return
+            current_ids = [combo.itemData(i) for i in range(combo.count())]
+            if current_ids != modes:
+                combo.clear()
+                for item in modes:
+                    label = i18n.t("выключено") if item == "disabled" else item
+                    combo.addItem(label, item)
+            index = combo.findData(mode)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+                combo.setEnabled(bool(editable))
+                combo.setToolTip(i18n.t("Режим YouTube WS: {v0}", v0=str(mode)))
+            else:
+                combo.setCurrentIndex(-1)
+                combo.setEnabled(False)
+                combo.setToolTip(i18n.t(
+                    "режим YouTube WS не поддерживается service.bat: {v0}", v0=str(mode or "?")))
+        finally:
+            combo.blockSignals(False)
+
     # -- отрисовка -----------------------------------------------------------
 
     def _render(self):
@@ -1319,6 +1425,24 @@ class ZapretWidget(QWidget):
             self.lbl_state.setText(i18n.t("ВЫКЛЮЧЕНО"))
             self.lbl_state.setStyleSheet(f"color: {th.MUTED};")
 
+        active = gd_zapret.active_state(snap)
+        if active.get("running"):
+            if active.get("source") == "service":
+                where = i18n.t("служба zapret")
+            elif active.get("source") == "foreign":
+                where = i18n.t("внешний процесс")
+            else:
+                where = i18n.t("процесс zapret")
+            strategy = (self._strategy_name(str(active["strategy"]), snap)
+                        if active.get("strategy") else i18n.t("не определена"))
+            self.lbl_active.setText(i18n.t("Активная стратегия: {v0} · {v1}",
+                                            v0=strategy, v1=where))
+        else:
+            self.lbl_active.setText(i18n.t("Активная стратегия: обхода нет"))
+        access = snap.get("access")
+        self.lbl_access.setText(self._access_text(access))
+        self.lbl_access.setToolTip(self._access_tooltip(access))
+
         if service_running:
             detail_parts.append(i18n.t("служба zapret: RUNNING (автозапуск)"))
         if snap.get("service_windivert") == "RUNNING" and not ours and not service_running:
@@ -1380,7 +1504,9 @@ class ZapretWidget(QWidget):
         self.btn_off.setEnabled(bool(ours) and not busy)
         self.btn_recon.setEnabled(path_ok and bool(sel) and not any_foreign
                                   and not service_running and not busy)
-        self.btn_probe.setEnabled(path_ok and not busy)
+        self.btn_access.setEnabled(path_ok and not busy)
+        self.btn_strategy_probe.setEnabled(path_ok and not busy)
+        self._sync_youtube_ws(snap.get("youtube_ws") or {}, path_ok and not busy)
         self.btn_adopt.setEnabled(not busy)
         self.btn_ignore.setEnabled(not busy)
         self.btn_upd_check.setEnabled(bool(path) and not busy)
@@ -1633,7 +1759,7 @@ class ZapretWidget(QWidget):
             return
 
         files = [st["file"] for st in strategies]
-        self.btn_probe.setEnabled(False)
+        self.btn_strategy_probe.setEnabled(False)
         self.lbl_probe.setText(i18n.t("Проверяю стратегии: {v0}…", v0=len(files)))
         self._probe_worker = gd_bg.submit(
             lambda: self._job_strategies_probe(path, files),
@@ -1645,7 +1771,7 @@ class ZapretWidget(QWidget):
                             "files": files, "seconds": 3.0}, timeout=600)
 
     def _strategies_probe_done(self, result):
-        self.btn_probe.setEnabled(True)
+        self.btn_strategy_probe.setEnabled(True)
         if not isinstance(result, dict) or not result.get("ok"):
             error = result.get("error") if isinstance(result, dict) else result
             self.lbl_probe.setText(i18n.t("Подбор не удался: {v0}", v0=error))
@@ -1781,12 +1907,14 @@ class ZapretWidget(QWidget):
 
     def _probe(self):
         """Короткий тест: отвечают ли Discord/YouTube/Google через текущий обход."""
-        if gd_bg.is_running(self._worker):
+        if self._access_busy or gd_bg.is_running(self._worker):
             return
         path = self._path()
         if not path or not os.path.isdir(path):
             self._set_status(i18n.t("Сначала выберите папку zapret."), ok=False)
             return
+        self._access_busy = True
+        self._access_context = gd_zapret.access_context(self._snap or {})
         self._set_status(i18n.t("Проверяю доступ…"))
         self._worker = gd_bg.submit(
             lambda: probe.probe_all(path, timeout=6.0, network_read=gd_bg.wait_network_read),
@@ -1794,18 +1922,75 @@ class ZapretWidget(QWidget):
         self._render()
 
     def _probe_done(self, result) -> None:
+        self._access_busy = False
         if getattr(self.host, "is_quitting", False):
             return
+        path = self._path()
         if not (isinstance(result, dict) and result.get("total")):
             err = (result or {}).get("error") if isinstance(result, dict) else str(result)
             self._set_status(i18n.t("Проверка доступа: {v0}", v0=err or "?"), ok=False)
+            self._render()
             self._poll.trigger()
             return
+        probe.save_access_result(path, result, self._access_context or {})
+        saved = probe.load_access_result(path)
+        self._snap["access"] = saved if isinstance(saved, dict) else {
+            **result, "context": dict(self._access_context or {}), "stale": False}
         text = probe.describe(result)
         self._set_status(text, ok=bool(result.get("ok")))
         gd_journal.record("zapret", i18n.t("Проверка доступа"), before="",
                           after=text, why=i18n.t("кнопка вкладки"))
+        self._render()
         self._poll.trigger()
+
+    def _on_youtube_ws_activated(self, index: int) -> None:
+        """Смена режима YouTube WS: запись маркера + переосвоение/переустановка."""
+        if gd_bg.is_running(self._worker):
+            self._render()
+            return
+        path = self._path()
+        mode = self.cmb_youtube_ws.itemData(index)
+        if not path or not mode:
+            return
+        before = str((self._snap.get("youtube_ws") or {}).get("mode") or "")
+        ok, msg = gd_zapret.set_youtube_ws_mode(path, mode)
+        if not ok:
+            self._set_status(i18n.t("YouTube WS: {v0}", v0=msg), ok=False)
+            self._render()
+            return
+        gd_journal.record("zapret", "YouTube WS", before=before, after=msg,
+                          why=i18n.t("переключатель вкладки"))
+        self._snap["youtube_ws"] = gd_zapret.youtube_ws_state(path)
+        self._gen += 1
+        ours = self._snap.get("ours")
+        if self._snap.get("service_zapret") == "RUNNING" and not ours:
+            sid = gd_zapret.normalize_strategy_id(self._snap.get("service_strategy"))
+            st = self._strategy_by_id(sid) if sid else None
+            if not st:
+                self._set_status(i18n.t(
+                    "YouTube WS: {v0} — стратегия службы неизвестна, изменения не применены.",
+                    v0=msg), ok=False)
+            else:
+                self._set_status(i18n.t("YouTube WS: {v0} — обновляю службу…", v0=msg))
+                self._worker = gd_bg.submit(
+                    lambda: self._job_service("install", path, st),
+                    self._service_done, parent=self)
+        elif ours and not ours.get("external"):
+            st = self._strategy_by_id(ours.get("strategy")) or self._selected_strategy()
+            if st:
+                self._set_status(i18n.t(
+                    "YouTube WS: {v0} — переосваиваю стратегию и перезапускаю winws…",
+                    v0=msg))
+                self._worker = gd_bg.submit(
+                    lambda: self._job_recon(path, st), self._recon_done, parent=self)
+            else:
+                self._set_status(i18n.t(
+                    "YouTube WS: {v0} — применится при следующем запуске.", v0=msg))
+        else:
+            self._set_status(i18n.t(
+                "YouTube WS: {v0} — применится при следующем запуске.", v0=msg))
+        self._poll.trigger()
+        self._render()
 
     # -- внешний winws: взять под управление / оставить как есть -------------
 

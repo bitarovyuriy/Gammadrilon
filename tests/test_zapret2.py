@@ -90,6 +90,70 @@ def test_youtube_ws_disabled_and_fake_modes(root2):
     assert "--lua-desync=fake:repeats=5" in fake
 
 
+def test_youtube_ws_state_and_modes_follow_marker(root2):
+    assert zapret.youtube_ws_modes(str(root2)) == [
+        "disabled", "ws-fake", "ws-disorder", "ws-disorder2"]
+    state = zapret.youtube_ws_state(str(root2))
+    assert state == {
+        "supported": True,
+        "modes": ["disabled", "ws-fake", "ws-disorder", "ws-disorder2"],
+        "mode": "ws-disorder",
+        "known": True,
+        "file_exists": True,
+    }
+
+    (root2 / "utils" / "youtube_ws.enabled").unlink()
+    missing = zapret.youtube_ws_state(str(root2))
+    assert missing["mode"] == "ws-disorder" and missing["known"] and not missing["file_exists"]
+
+    (root2 / "utils" / "youtube_ws.enabled").write_text("mode=future-mode\n", encoding="ascii")
+    unknown = zapret.youtube_ws_state(str(root2))
+    assert unknown["mode"] == "future-mode" and unknown["known"] is False
+
+
+def test_set_youtube_ws_mode_writes_marker_and_invalidates_cache(root2, tmp_path, monkeypatch):
+    monkeypatch.setattr(zapret, "CACHE_FILE", tmp_path / "cache.json")
+    strategy = "general (ALT11)"
+    zapret.cache_put(str(root2), strategy, ["--cached"])
+
+    ok, result = zapret.set_youtube_ws_mode(str(root2), "ws-fake")
+    assert ok and result == "ws-fake"
+    assert (root2 / "utils" / "youtube_ws.enabled").read_text(encoding="ascii") == "mode=ws-fake\n"
+    assert zapret.youtube_ws_state(str(root2))["mode"] == "ws-fake"
+    assert zapret.cache_get(str(root2), strategy) is None
+
+    ok, error = zapret.set_youtube_ws_mode(str(root2), "нет-такого")
+    assert not ok and error
+    assert (root2 / "utils" / "youtube_ws.enabled").read_text(encoding="ascii") == "mode=ws-fake\n"
+
+
+def test_youtube_ws_state_reports_unsupported_format(tmp_path):
+    (tmp_path / "service.bat").write_text("@echo off\necho custom\n", encoding="ascii")
+    state = zapret.youtube_ws_state(str(tmp_path))
+    assert state["supported"] is False and state["modes"] == []
+    assert zapret.youtube_ws_modes(str(tmp_path)) == []
+    ok, error = zapret.set_youtube_ws_mode(str(tmp_path), "ws-fake")
+    assert not ok and "service.bat" in error
+
+
+def test_active_state_reports_source_strategy_and_access_context():
+    ours = {"ours": {"strategy": "general (ALT11)", "pid": 5}}
+    active = zapret.active_state(ours)
+    assert active["source"] == "process" and active["strategy"] == "general (ALT11)"
+    assert zapret.access_context(ours) == {
+        "strategy": "general (ALT11)", "source": "process", "running": True}
+
+    service = {"service_zapret": "RUNNING", "service_strategy": "general (ALT11).bat",
+               "service_pid": 7}
+    active = zapret.active_state(service)
+    assert active["source"] == "service" and active["strategy"] == "general (ALT11)"
+
+    foreign = {"foreign": [{"pid": 9, "name": "winws.exe"}]}
+    active = zapret.active_state(foreign)
+    assert active["source"] == "foreign" and active["strategy"] is None
+    assert zapret.access_context({}) == {"strategy": None, "source": "off", "running": False}
+
+
 def test_recon_v2_does_not_run_batch_or_stop_existing_process(root2, monkeypatch):
     monkeypatch.setattr(zapret, "processes", lambda: [{"pid": 5144, "name": "winws2.exe"}])
     monkeypatch.setattr(zapret.subprocess, "Popen", lambda *a, **k: pytest.fail("must not launch a batch"))
@@ -138,6 +202,8 @@ def test_snapshot_identifies_only_actual_service_pid(root2, monkeypatch):
     snap = zapret.snapshot(str(root2))
     assert snap["service_pid"] == 20
     assert [p["pid"] for p in snap["foreign"]] == [10]
+    assert snap["youtube_ws"]["mode"] == "ws-disorder"
+    assert snap["youtube_ws"]["modes"][0] == "disabled"
 
 
 def test_service_and_direct_start_choose_v2_engine(root2, monkeypatch):

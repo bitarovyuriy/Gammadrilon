@@ -946,28 +946,58 @@ class ZapretTile(Tile):
         return bool(snap.get("ours")) or snap.get("service_zapret") == "RUNNING"
 
     def _render_state(self) -> None:
+        import gd_zapret
+
         snap = self._state or {}
-        running = self._running()
-        self.value.setText(i18n.t("w.zapret.on") if running else i18n.t("w.zapret.off"))
+        active = gd_zapret.active_state(snap)
+        running = bool(active.get("running"))
+        source = active.get("source")
+        if source == "service":
+            self.value.setText(i18n.t("w.zapret.service_on"))
+        elif source == "process":
+            self.value.setText(i18n.t("w.zapret.process_on"))
+        elif source == "foreign":
+            self.value.setText(i18n.t("w.zapret.foreign_on"))
+        else:
+            self.value.setText(i18n.t("w.zapret.off"))
         self.btn_toggle.setText(i18n.t("Выключить") if running else i18n.t("Включить"))
 
-        ours = snap.get("ours") or {}
-        current = str(ours.get("strategy") or snap.get("service_strategy") or "")
+        current = str(active.get("strategy") or "")
         strategies = snap.get("strategies") or []
         self._fill_combo(strategies, current)
         names = {str(st.get("id")): str(st.get("name")) for st in strategies}
 
         bits = []
-        if current:
-            bits.append(names.get(current, current))
-        if running and snap.get("service_zapret") == "RUNNING" and not snap.get("ours"):
-            bits.append(i18n.t("w.zapret.service"))
+        if running:
+            if current:
+                bits.append(i18n.t("w.zapret.active", v0=names.get(current, current)))
+            else:
+                bits.append(i18n.t("w.zapret.active_unknown"))
+        ws = snap.get("youtube_ws") or {}
+        if ws.get("supported") and ws.get("mode") and ws.get("mode") != "disabled":
+            bits.append(f"YouTube WS {ws['mode']}")
         gf = str(snap.get("game_filter") or "off")
         if gf != "off":
             bits.append("GF " + gf.upper())
         ipset_on = str((snap.get("ipset") or {}).get("mode") or "") == "loaded"
         if ipset_on:
             bits.append("IPSet")
+        access = snap.get("access")
+        if isinstance(access, dict):
+            total = int(access.get("total") or 0)
+            passed = int(access.get("passed") or 0)
+            if access.get("stale"):
+                bits.append(i18n.t("w.zapret.access_stale", v0=passed, v1=total))
+            elif passed == total and total > 0:
+                bits.append(i18n.t("w.zapret.access_ok", v0=passed, v1=total))
+            elif passed > 0:
+                bits.append(i18n.t("w.zapret.access_partial", v0=passed, v1=total))
+            else:
+                bits.append(i18n.t("w.zapret.access_fail", v0=passed, v1=total))
+            if (access.get("context") or {}).get("source") == "off":
+                bits.append(i18n.t("w.zapret.access_direct"))
+        else:
+            bits.append(i18n.t("w.zapret.access_none"))
         if not strategies and not self._path():
             bits.append(i18n.t("w.zapret.no_path"))
         self.line.setText("  ·  ".join(bits) if bits else i18n.t("w.zapret.hint"))
@@ -981,12 +1011,16 @@ class ZapretTile(Tile):
         if ids != self._combo_ids:
             self._loading = True
             self.combo.clear()
+            if strategies:
+                self.combo.addItem(i18n.t("w.zapret.pick"), "")
             for st in strategies:
                 self.combo.addItem(str(st.get("name")), str(st.get("id")))
             self._combo_ids = ids
             self._loading = False
-        index = self.combo.findData(current) if current else -1
-        if index >= 0 and index != self.combo.currentIndex():
+        index = self.combo.findData(current) if current else 0
+        if index < 0:
+            index = 0 if strategies else -1
+        if index != self.combo.currentIndex():
             # выбор программы не должен выглядеть как выбор человека
             self._loading = True
             self.combo.setCurrentIndex(index)

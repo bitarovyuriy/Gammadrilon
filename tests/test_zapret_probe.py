@@ -52,3 +52,50 @@ def test_describe_reports_failures():
     }
     text = probe.describe(result)
     assert "1" in text and "2" in text and "YouTube" in text
+
+
+def _probe_result():
+    return {
+        "ok": False, "total": 2, "passed": 1, "failed": 1, "avg_ms": 42.0,
+        "checked_at": 1797900000.0,
+        "results": [{"name": "Discord", "ok": True}, {"name": "YouTube", "ok": False}],
+    }
+
+
+def test_access_result_saved_and_loaded_with_context(tmp_path, monkeypatch):
+    target = tmp_path / "zapret_access.json"
+    monkeypatch.setattr(probe, "_access_file", lambda: target)
+    context = {"strategy": "general (ALT11)", "source": "service", "running": True}
+
+    assert probe.save_access_result("D:/zapret", _probe_result(), context)
+    loaded = probe.load_access_result("D:/zapret")
+
+    assert loaded is not None
+    assert loaded["passed"] == 1 and loaded["total"] == 2
+    assert loaded["context"] == context
+    assert loaded["results"][1]["name"] == "YouTube"
+    assert probe.load_access_result("D:/other") is None
+    assert not probe.access_stale(loaded, context)
+
+
+def test_access_result_is_stale_when_strategy_or_state_changes(tmp_path, monkeypatch):
+    target = tmp_path / "zapret_access.json"
+    monkeypatch.setattr(probe, "_access_file", lambda: target)
+    saved = {"strategy": "general", "source": "process", "running": True}
+    assert probe.save_access_result("D:/zapret", _probe_result(), saved)
+    result = probe.load_access_result("D:/zapret")
+
+    assert probe.access_stale(result, {**saved, "strategy": "other"})
+    assert probe.access_stale(result, {**saved, "source": "service"})
+    assert probe.access_stale(result, {**saved, "running": False})
+    assert probe.access_stale(None, saved)
+    assert probe.access_stale(result, None)
+
+
+def test_broken_access_cache_is_ignored(tmp_path, monkeypatch):
+    target = tmp_path / "zapret_access.json"
+    monkeypatch.setattr(probe, "_access_file", lambda: target)
+    target.write_text("{broken", encoding="utf-8")
+    assert probe.load_access_result("D:/zapret") is None
+    target.write_text('{"root": "D:/zapret", "results": "nope"}', encoding="utf-8")
+    assert probe.load_access_result("D:/zapret") is None

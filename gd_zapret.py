@@ -583,8 +583,8 @@ def _split_bat_args(text: str) -> list[str] | None:
         return None
 
 
-def _youtube_ws_vars(root: Path) -> dict | None:
-    """Прочитать режимы и шаблоны YouTube WS из service.bat Flowseal."""
+def _youtube_ws_section(root: Path) -> tuple[str, dict[str, list[str]]] | None:
+    """Секция `:youtube_ws_status` service.bat: тело и режимы из `call :youtube_ws_mode`."""
     try:
         text = (root / "service.bat").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -601,6 +601,73 @@ def _youtube_ws_vars(root: Path) -> dict | None:
             if not fields:
                 return None
             modes[fields[0].lower()] = fields[1:]
+    return body, modes
+
+
+def youtube_ws_modes(root: str | Path | None) -> list[str]:
+    """Режимы YouTube WS в порядке `service.bat`; пустой список — формат не распознан."""
+    if not root:
+        return []
+    parsed = _youtube_ws_section(Path(root))
+    return list(parsed[1]) if parsed else []
+
+
+def youtube_ws_state(root: str | Path | None) -> dict:
+    """Текущий режим YouTube WS, список режимов и статус файла-маркера.
+
+    ``mode`` — то, что реально прочитает `service.bat`: без файла-маркера это
+    ``ws-disorder``. Незнакомый режим не маскируется под ``disabled``:
+    ``known=False``. Если описание разобрать нельзя, ``supported=False``.
+    """
+    state = {"supported": False, "modes": [], "mode": None, "known": False,
+             "file_exists": False}
+    if not root:
+        return state
+    base = Path(root)
+    parsed = _youtube_ws_section(base)
+    if not parsed:
+        return state
+    _body, modes = parsed
+    state["supported"] = True
+    state["modes"] = list(modes)
+    marker = base / "utils" / "youtube_ws.enabled"
+    state["file_exists"] = marker.is_file()
+    requested = "ws-disorder"
+    if state["file_exists"]:
+        try:
+            settings = marker.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return state
+        matches = re.findall(r"(?im)^mode=([a-z][a-z0-9-]*)\s*$", settings)
+        requested = matches[-1].lower() if matches else "disabled"
+    state["mode"] = requested
+    state["known"] = requested in modes
+    return state
+
+
+def set_youtube_ws_mode(root: str | Path | None, mode: str) -> tuple[bool, str]:
+    """Записать `utils\\\\youtube_ws.enabled` так, как его читает `service.bat`."""
+    if not root:
+        return False, i18n.t("папка zapret не выбрана")
+    base = Path(root)
+    modes = youtube_ws_modes(base)
+    if not modes:
+        return False, i18n.t("формат service.bat не распознан: режимы YouTube WS неизвестны")
+    selected = str(mode or "").strip().lower()
+    if selected not in modes:
+        return False, i18n.t("режим YouTube WS не поддерживается service.bat: {v0}", v0=selected or "—")
+    marker = base / "utils" / "youtube_ws.enabled"
+    if not gd_state.write_text_atomic(marker, f"mode={selected}\n"):
+        return False, i18n.t("не удалось изменить youtube_ws.enabled")
+    return True, selected
+
+
+def _youtube_ws_vars(root: Path) -> dict | None:
+    """Прочитать режимы и шаблоны YouTube WS из service.bat Flowseal."""
+    parsed = _youtube_ws_section(root)
+    if not parsed:
+        return None
+    body, modes = parsed
     marker = root / "utils" / "youtube_ws.enabled"
     if marker.is_file():
         try:
@@ -1327,6 +1394,39 @@ def log_tail(n: int = 200) -> list[str]:
 # снимок состояния для вкладки
 # --------------------------------------------------------------------------
 
+def normalize_strategy_id(value: str | None) -> str | None:
+    """ID стратегии без расширения .bat (``general (ALT11)``)."""
+    text = str(value or "").strip()
+    if text.lower().endswith(".bat"):
+        text = text[:-4]
+    return text or None
+
+
+def active_state(snap: dict) -> dict:
+    """Кто сейчас ведёт обход и какой стратегией: процесс, служба, чужой или выкл."""
+    ours = snap.get("ours") or None
+    if ours:
+        strategy = None if ours.get("external") else normalize_strategy_id(ours.get("strategy"))
+        return {"running": True, "source": "process", "strategy": strategy,
+                "pid": ours.get("pid"), "service": False}
+    if snap.get("service_zapret") == "RUNNING":
+        return {"running": True, "source": "service",
+                "strategy": normalize_strategy_id(snap.get("service_strategy")),
+                "pid": snap.get("service_pid"), "service": True}
+    foreigners = snap.get("foreign") or []
+    if foreigners:
+        return {"running": True, "source": "foreign", "strategy": None,
+                "pid": foreigners[0].get("pid"), "service": False}
+    return {"running": False, "source": "off", "strategy": None, "pid": None,
+            "service": False}
+
+
+def access_context(snap: dict) -> dict:
+    """Контекст обхода для сравнения с сохранённым результатом проверки доступа."""
+    active = active_state(snap)
+    return {"strategy": active.get("strategy"), "source": active.get("source"),
+            "running": bool(active.get("running"))}
+
 
 def snapshot(root: str | None) -> dict:
     """Полный срез состояния без привилегий: процессы, службы, тумблеры, списки."""
@@ -1336,6 +1436,7 @@ def snapshot(root: str | None) -> dict:
         "strategies": scan_strategies(root),
         "game_filter": game_filter(root),
         "game_filter_state": game_filter_state(root),
+        "youtube_ws": youtube_ws_state(root),
         "ipset": ipset_info(root),
         "ours": None,
         "our_stale": False,
@@ -1370,6 +1471,14 @@ def snapshot(root: str | None) -> dict:
     snap["service_windivert"] = service_state("WinDivert")
     snap["service_strategy"] = service_registry_strategy()
     snap["others"] = other_bypasses()
+    try:
+        import gd_zapret_probe as _probe
+        saved = _probe.load_access_result(root)
+        if saved:
+            saved["stale"] = _probe.access_stale(saved, access_context(snap))
+        snap["access"] = saved
+    except Exception:  # noqa: BLE001 — проверка доступа не должна ломать снимок
+        snap["access"] = None
     return snap
 
 

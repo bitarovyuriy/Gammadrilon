@@ -19,6 +19,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gd_i18n as i18n
+import gd_paths
+import gd_state
+
+#: имя файла с последним результатом проверки доступа (в data_dir)
+ACCESS_FILE_NAME = "zapret_access.json"
 
 #: цели, если файла targets.txt нет (те же, что в комплекте Flowseal)
 DEFAULT_TARGETS: tuple[tuple[str, str], ...] = (
@@ -120,6 +125,58 @@ def probe_all(root: str | None, timeout: float = 6.0,
         "results": results,
         "checked_at": time.time(),
     }
+
+
+def _access_file() -> Path:
+    return gd_paths.data_dir() / ACCESS_FILE_NAME
+
+
+def save_access_result(root: str | None, result: dict | None,
+                       context: dict | None = None) -> bool:
+    """Сохранить последний результат проверки доступа вместе с контекстом.
+
+    Контекст — ``strategy``/``source``/``running``: по нему UI понимает, что
+    результат устарел после смены стратегии или запуска/остановки обхода.
+    """
+    if not root or not isinstance(result, dict):
+        return False
+    payload = {
+        "root": str(root),
+        "checked_at": float(result.get("checked_at") or time.time()),
+        "total": int(result.get("total") or 0),
+        "passed": int(result.get("passed") or 0),
+        "failed": int(result.get("failed") or 0),
+        "avg_ms": result.get("avg_ms"),
+        "ok": bool(result.get("ok")),
+        "results": list(result.get("results") or []),
+        "context": dict(context) if isinstance(context, dict) else {},
+    }
+    return gd_state.write_json_atomic(_access_file(), payload)
+
+
+def load_access_result(root: str | None) -> dict | None:
+    """Последний результат проверки доступа для этой папки zapret (или None)."""
+    if not root:
+        return None
+    data = gd_state.read_json(_access_file())
+    if not isinstance(data, dict) or str(data.get("root")) != str(root):
+        return None
+    results = data.get("results")
+    if not isinstance(results, list) or not isinstance(data.get("total"), int):
+        return None
+    if not isinstance(data.get("context"), dict):
+        data["context"] = {}
+    return data
+
+
+def access_stale(result: dict | None, context: dict | None) -> bool:
+    """Устарел ли результат проверки относительно текущего контекста обхода."""
+    if not isinstance(result, dict) or not isinstance(context, dict):
+        return True
+    saved = result.get("context")
+    if not isinstance(saved, dict):
+        return True
+    return any(saved.get(key) != context.get(key) for key in ("strategy", "source", "running"))
 
 
 def describe(result: dict) -> str:
