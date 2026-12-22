@@ -1,6 +1,31 @@
 ﻿# Сборка Gammadrilon: портативная (onedir + zip) и релизная (onefile exe).
 $ErrorActionPreference = "Stop"
 $projectRoot = $PSScriptRoot
+
+# PyInstaller/Qt на Windows теряют кириллицу в пути к PyQt5 (QLibraryInfo
+# отдаёт «D:/?laude/...» и не находит плагины). Сборка из ASCII-корня — через
+# временный subst-диск на тот же каталог; артефакты остаются в обычном dist.
+if ($projectRoot -match '[^\x00-\x7F]') {
+    $asciiDrive = $null
+    foreach ($letter in @('Z', 'Y', 'X', 'W', 'V', 'U')) {
+        if (-not (Test-Path ("{0}:\" -f $letter))) { $asciiDrive = $letter; break }
+    }
+    if (-not $asciiDrive) { throw "Нет свободной буквы диска для ASCII-пути сборки" }
+    $subst = Join-Path $env:SystemRoot "System32\subst.exe"
+    & $subst ("{0}:" -f $asciiDrive) $projectRoot
+    if ($LASTEXITCODE -ne 0) { throw "subst не смонтировал ASCII-путь для сборки" }
+    $code = 1
+    try {
+        $shell = Join-Path $PSHOME "powershell.exe"
+        $script = Join-Path ("{0}:\" -f $asciiDrive) "build_release.ps1"
+        & $shell -NoProfile -ExecutionPolicy Bypass -File $script
+        $code = $LASTEXITCODE
+    } finally {
+        & $subst ("{0}:" -f $asciiDrive) /D | Out-Null
+    }
+    exit $code
+}
+
 Set-Location $projectRoot
 
 $py = Join-Path $projectRoot ".venv\Scripts\python.exe"
