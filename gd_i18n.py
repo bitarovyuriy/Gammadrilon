@@ -2521,4 +2521,13 @@ DIRECT: dict[str, str] = {
         "GitHub returned an unexpected response (JSON object expected)",
     "действия идут через хелпер с правами администратора": "actions go through the elevated helper",
     "ГОРЯЧИЕ КЛАВИШИ": "HOTKEYS",
+    # --- причина отказа переключения GPU (плитка главного) ---
+    "нужны права администратора": "administrator rights required",
+    "ошибка драйвера NVIDIA": "NVIDIA driver error",
+    "проблема со снимком отката": "rollback snapshot problem",
+    "конфликт с {v0}": "conflict with {v0}",
+    "конфликт с другим приложением": "conflict with another application",
+    "операция с GPU уже выполняется": "a GPU operation is already running",
+    "результат операции не подтверждён": "the operation result is unconfirmed",
+    "видеокарта не ответила": "the GPU did not respond",
 }

@@ -91,7 +91,7 @@ def test_controls_and_history_have_english_text():
     # t() допускает прямой русский ключ и без словаря молча возвращает его в EN.
     features = (
         "main", "gd_autoclean", "gd_autoprofiles", "gd_changes", "gd_dashboard_ui", "gd_devices",
-        "gd_gamma", "gd_gamma_ui", "gd_gpu_ui", "gd_journal", "gd_journal_ui", "gd_modes", "gd_modes_ui",
+        "gd_gamma", "gd_gamma_ui", "gd_gpu_reason", "gd_gpu_ui", "gd_journal", "gd_journal_ui", "gd_modes", "gd_modes_ui",
         "gd_perf", "gd_perf_ui", "gd_power_ui", "gd_profiles", "gd_rules", "gd_rules_ui", "gd_session_ui",
         "gd_utils_ui", "gd_zapret", "gd_zapret_ui", "gd_zapret_update", "gd_gpu_service",
     )

@@ -63,6 +63,16 @@ from gd_power_ui import make_card  # noqa: E402
 
 PROFILE_ORDER = ("quiet", "default", "game", "max")
 
+#: Известные «перебиватели» лимита мощности: префикс имени процесса → подпись.
+_CONFLICT_PROGRAMS = (
+    ("msiafterburner", "MSI Afterburner"),
+    ("evgaprecision", "EVGA Precision"),
+    ("precisionx", "EVGA Precision"),
+    ("gputweak", "ASUS GPU Tweak"),
+    ("aorusengine", "Gigabyte AORUS Engine"),
+    ("firestorm", "Zotac FireStorm"),
+)
+
 
 def _presets_path() -> str:
     """presets.json из gd_paths: портативно — рядом, иначе в ProgramData.
@@ -139,6 +149,18 @@ def _reject_probe(page):
         callback({"ok": False, "error": i18n.t("Операция не начата: занято или нет данных.")})
 
 
+def _note_failure(page, error: str = "", *, category: str | None = None) -> None:
+    """Запомнить причину отказа для плитки на главном (текст может быть пустым)."""
+    import gd_gpu_reason
+
+    page._last_failure = gd_gpu_reason.describe(
+        error, category=category, conflict=getattr(page, "conflict", None))
+
+
+def _clear_failure(page) -> None:
+    page._last_failure = None
+
+
 def _submit_change(page, payload, update):
     callback, background = _take_request(page)
     page._mutating = True
@@ -184,6 +206,7 @@ class GpuWidget(QWidget):
         self._drift_ready = False     # молчит, пока стартовая проверка не отработала
         self._drift_reported = None   # план, о слетевшем значении которого уже сказали
         self._drift_mute = 0.0        # тишина после своего применения: кэш метрик стареет
+        self._last_failure = None     # причина последнего отказа для плитки на главной
 
         # Настройка «не возвращать лимит при выходе» (settings.gpu_keep_on_exit):
         # config и save_fn передаёт main.py, standalone-окно пишет файл само.
@@ -449,15 +472,16 @@ class GpuWidget(QWidget):
         root.addWidget(self.bottom_status)
 
     def _detect_conflict(self) -> str | None:
-        """MSI Afterburner / RTSS — известные «перебиватели» (ТЗ 4.5)."""
+        """MSI Afterburner, EVGA Precision, GPU Tweak и др. — «перебиватели» лимита."""
         try:
             import psutil
 
-            names = {p.info.get("name", "").lower() for p in psutil.process_iter(["name"])}
+            names = {p.info.get("name", "").lower().replace(" ", "") for p in psutil.process_iter(["name"])}
         except Exception:  # noqa: BLE001
             return None
-        if any(n.startswith("msiafterburner") for n in names):
-            return "MSI Afterburner"
+        for prefix, label in _CONFLICT_PROGRAMS:
+            if any(n.startswith(prefix) for n in names):
+                return label
         return None
 
     def _conflict_done(self, name) -> None:
@@ -605,7 +629,10 @@ class GpuWidget(QWidget):
         import gd_metrics
 
         if mutation_busy(self) or name not in gd_gpu.GPU_PROFILES:
+            if mutation_busy(self):
+                _note_failure(self, category="busy")
             return False
+        _clear_failure(self)
         st = self._state or gd_metrics.gpu()
         if not st:
             # Метрик на старте ещё нет. Раньше клик молча ничего не делал; теперь
@@ -613,12 +640,14 @@ class GpuWidget(QWidget):
             # и держать его в GUI-потоке нельзя. Ответ придёт в _profile_from_state.
             gd_metrics.refresh_now("gpu")
             if gd_bg.is_running(self._probe_worker):
+                _note_failure(self, category="busy")
                 return False        # уже спрашиваем драйвер — второй клик не нужен
             self._want_profile = name
             self._probe_worker = gd_bg.submit(gd_gpu.read_state,
                                               self._profile_from_state, parent=self)
             if self._probe_worker is None:
                 self._want_profile = None
+                _note_failure(self, category="busy")
                 return False
             self.profile_desc.setText(i18n.t("Читаю состояние видеокарты…"))
             return True
@@ -630,6 +659,8 @@ class GpuWidget(QWidget):
         if not name:
             return
         if not isinstance(st, dict) or not st:
+            _note_failure(self, i18n.t("Видеокарта не ответила: профиль не применён."),
+                          category="driver")
             self._set_status(i18n.t("Видеокарта не ответила: профиль не применён."), ok=False)
             self.profile_result.emit(name, False)
             _reject_probe(self)
@@ -643,6 +674,8 @@ class GpuWidget(QWidget):
                   if st.get("pl_min") is not None and st.get("pl_max") is not None else {})
         pl = target.get("pl")
         if pl is None:
+            _note_failure(self, i18n.t("Драйвер не сообщил границы лимита: профиль не применён."),
+                          category="driver")
             self._set_status(i18n.t("Драйвер не сообщил границы лимита: профиль не применён."),
                              ok=False)
             self.profile_result.emit(name, False)
@@ -688,7 +721,9 @@ class GpuWidget(QWidget):
 
     def _apply(self, payload: dict, profile_name=None, autostart: bool = False):
         if mutation_busy(self):
+            _note_failure(self, category="busy")
             return False
+        _clear_failure(self)
         self.btn_apply.setEnabled(False)
         self.profile_desc.setText(i18n.t("Применяю…"))
         request = {"v": 1, "cmd": "apply", "keep_on_exit": self._keep_on_exit, **payload}
@@ -696,12 +731,17 @@ class GpuWidget(QWidget):
             self, request, lambda resp: self._apply_done(resp, payload, profile_name, autostart=autostart))
         if self._apply_worker is None:
             self.btn_apply.setEnabled(True)
+            _note_failure(self, category="busy")
             return False
         return True
 
     def _apply_done(self, resp, payload: dict, profile_name, autostart: bool = False):
         self.btn_apply.setEnabled(True)
         ok = bool(resp.get("ok"))
+        if ok:
+            _clear_failure(self)
+        else:
+            _note_failure(self, resp.get("error") or "")
         if profile_name:
             # плитка узнаёт итог только отсюда: «запустил задачу» ≠ «применилось»
             self.profile_result.emit(profile_name, ok)
@@ -769,6 +809,7 @@ class GpuWidget(QWidget):
         if resp.get("ok"):
             self._pl_dirty = False
             self._remember_plan(None)    # лимит возвращён к исходному — плана нет
+            _clear_failure(self)
             # плана больше нет: сверять нечего, а кэш метрик ещё показывает старый
             # лимит — прежний доклад о слетевшем плане снимаем
             self._drift_mute = time.monotonic() + 12.0
@@ -844,8 +885,14 @@ class GpuWidget(QWidget):
         if resetting:
             name, self._want_profile = self._want_profile, None
             if name:
+                _note_failure(self, category="busy")
                 self.profile_result.emit(name, False)
                 _reject_probe(self)
+
+    def profile_failure(self) -> dict | None:
+        """Последний отказ применения профиля: категория, короткая причина, detail."""
+        failure = getattr(self, "_last_failure", None)
+        return dict(failure) if isinstance(failure, dict) else None
 
     def reset_completed(self) -> None:
         self._active_profile = None
@@ -853,6 +900,7 @@ class GpuWidget(QWidget):
         self._remember_plan(None)
         self._drift_mute = time.monotonic() + 12.0
         self._drift_reported = None
+        self._last_failure = None
         self.profile_desc.setText(i18n.t("Профиль не применён."))
         self.profile_group.setExclusive(False)
         for button in self.profile_btns.values():
@@ -862,6 +910,7 @@ class GpuWidget(QWidget):
 
     def apply_profile(self, name: str, source: str = i18n.t("трей"), *, on_done=None, background=False):
         if mutation_busy(self):
+            _note_failure(self, category="busy")
             return False
         self._source = source
         self._profile_request = on_done, background

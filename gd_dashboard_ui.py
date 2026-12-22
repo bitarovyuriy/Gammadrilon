@@ -564,10 +564,14 @@ class GpuLimitTile(Tile):
 
     _confirmed = ""
     _pending: str | None = None
+    _has_failure = False
+    _page = None
 
     def build(self) -> None:
         self._confirmed = ""
         self._pending = None
+        self._has_failure = False
+        self._page = None
         self.value = QLabel(_dash())
         self.value.setObjectName("Value")
         self.line = QLabel(i18n.t("w.gpu_limit.hint"))
@@ -582,10 +586,13 @@ class GpuLimitTile(Tile):
 
     def _pick(self, profile: str) -> None:
         # профиль один: подсвечиваем выбранный и снимаем остальные
+        self._has_failure = False
+        self.line.setToolTip("")
         previous_pending = self._pending
         self._pending = profile
         _select_only(self.chips, profile)
         page = self.board.ensure_page("tab.gpu")
+        self._page = page
         applied = False
         if page is not None:
             if not getattr(self, "_subscribed", False):
@@ -600,7 +607,26 @@ class GpuLimitTile(Tile):
             if self._pending == profile:
                 self._pending = previous_pending
             _select_only(self.chips, self._pending or self._confirmed or "")
+            self._show_failure(page)
+
+    def _show_failure(self, page) -> None:
+        """Показать реальную причину отказа из страницы GPU (или общей заглушкой)."""
+        failure = None
+        getter = getattr(page, "profile_failure", None) if page is not None else None
+        if callable(getter):
+            try:
+                failure = getter()
+            except Exception:  # noqa: BLE001 — подсказка не должна ломать клик
+                failure = None
+        if isinstance(failure, dict) and failure.get("reason"):
+            reason = str(failure["reason"])
+            self.line.setText(i18n.t("Профиль не применён: {v0}", v0=reason))
+            detail = str(failure.get("detail") or "")
+            self.line.setToolTip(detail)
+        else:
             self.line.setText(i18n.t("Профиль не применён: видеокарта не ответила."))
+            self.line.setToolTip("")
+        self._has_failure = True
 
     def _on_result(self, name: str, ok: bool) -> None:
         """Итог применения профиля со страницы GPU."""
@@ -608,8 +634,11 @@ class GpuLimitTile(Tile):
             self._pending = None
         if ok:
             self._confirmed = name
+            self._has_failure = False
+            self.line.setToolTip("")
+            self.line.setText(i18n.t("w.gpu_limit.hint"))
         else:
-            self.line.setText(i18n.t("Профиль не применён: видеокарта не ответила."))
+            self._show_failure(getattr(self, "_page", None))
         # результат пришёл — подсветка показывает подтверждённый профиль,
         # даже если второй клик был отклонён, пока первый запрос был в работе
         _select_only(self.chips, self._pending or self._confirmed or "")
@@ -624,6 +653,8 @@ class GpuLimitTile(Tile):
         self.value.setText(
             i18n.t("{v0:.0f} Вт", v0=limit) if limit is not None else i18n.t("home.no_data")
         )
+        if getattr(self, "_has_failure", False):
+            return              # причина отказа держится до следующего клика/успеха
         if gpu and gpu.get("temp") is not None:
             self.line.setText(i18n.t("w.gpu.temp", v0=gpu["temp"]))
         else:
