@@ -22,6 +22,8 @@ from __future__ import annotations
 import threading
 import time
 
+import gd_history
+
 #: как часто обновлять источник (секунды)
 CPU_TTL = 1.0
 #: GPU: основной путь — внешний nvidia-smi (~40 мс CPU за запуск!), поэтому
@@ -154,14 +156,21 @@ def publish_gpu(state: dict) -> None:
 def _record_gpu(state, now):
     global _gpu_miss, _gpu_last_success
 
+    recorded = False
     with _lock:
         if now < _gpu_last_success:  # фоновый опрос начался до подтверждённой записи
             return
         if state is not None:
             _state["gpu"] = state
             _gpu_last_success = now
+            recorded = True
         _gpu_miss = _gpu_miss + 1 if state is None else 0
         _ts["gpu"] = now
+    if recorded:
+        try:
+            gd_history.record_gpu(state, now)
+        except Exception:  # noqa: BLE001 — история не должна ронять сбор метрик
+            pass
 
 
 def dns() -> dict | None:
@@ -317,6 +326,11 @@ def _loop() -> None:
                     _cpu_miss = _cpu_miss + 1 if _cpu_miss < CPU_MISS_LIMIT else _cpu_miss
                 if ram_ok:
                     _state["ram"] = ram_pct
+            if sample is not None:
+                try:
+                    gd_history.record_cpu(sample, now)
+                except Exception:  # noqa: BLE001 — история не должна ронять метрики
+                    pass
 
         if due["gpu"] >= gpu_ttl:
             try:

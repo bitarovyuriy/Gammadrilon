@@ -2618,6 +2618,37 @@ DIRECT: dict[str, str] = {
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
     "Режим не переключён: {v0}": "Mode not switched: {v0}",
+    # --- история метрик и предупреждения ---
+    "ИСТОРИЯ CPU — 5 МИНУТ": "CPU HISTORY — 5 MINUTES",
+    "ИСТОРИЯ GPU — 5 МИНУТ": "GPU HISTORY — 5 MINUTES",
+    "Загрузка CPU": "CPU load",
+    "Температура CPU": "CPU temperature",
+    "Загрузка GPU": "GPU load",
+    "Температура GPU": "GPU temperature",
+    "нет данных": "no data",
+    "Графики строятся по фоновым замерам за последние 5 минут: загрузка процессора и его температура. Нет датчика — линии нет, это не нулевая температура.":
+        "Charts use background samples from the last 5 minutes: CPU load and temperature. A missing sensor means no line, not a zero temperature.",
+    "Графики строятся по фоновым замерам драйвера за последние 5 минут. Нет датчика или GPU не отвечает — линии нет, это не нулевая температура.":
+        "Charts use background driver samples from the last 5 minutes. A missing sensor or GPU means no line, not a zero temperature.",
+    "ПРЕДУПРЕЖДЕНИЯ О ТЕМПЕРАТУРЕ И НАГРУЗКЕ": "TEMPERATURE AND LOAD ALERTS",
+    "Необязательные уведомления: срабатывают, только если значение держится выше порога указанное время, и не чаще выбранного интервала. Настройки не меняют систему.":
+        "Optional alerts: trigger only when a value stays above the threshold for the specified time, and no more often than the chosen interval. They do not change the system.",
+    "Включить предупреждения": "Enable alerts",
+    "Температура CPU, °C": "CPU temperature, °C",
+    "Температура GPU, °C": "GPU temperature, °C",
+    "Нагрузка CPU, %": "CPU load, %",
+    "Нагрузка GPU, %": "GPU load, %",
+    "Держится, секунд": "Sustained, seconds",
+    "Повтор не чаще, минут": "Repeat no more often, minutes",
+    "Gammadrilon: предупреждение": "Gammadrilon: warning",
+    "Температура CPU {v0:.0f} °C держится выше {v1:.0f} °C уже {v2} с.":
+        "CPU temperature has stayed above {v1:.0f} °C for {v2} s (now {v0:.0f} °C).",
+    "Температура GPU {v0:.0f} °C держится выше {v1:.0f} °C уже {v2} с.":
+        "GPU temperature has stayed above {v1:.0f} °C for {v2} s (now {v0:.0f} °C).",
+    "Загрузка CPU {v0:.0f} % держится выше {v1:.0f} % уже {v2} с.":
+        "CPU load has stayed above {v1:.0f} % for {v2} s (now {v0:.0f} %).",
+    "Загрузка GPU {v0:.0f} % держится выше {v1:.0f} % уже {v2} с.":
+        "GPU load has stayed above {v1:.0f} % for {v2} s (now {v0:.0f} %).",
     # --- мониторы: подпись ползунка DDC и привязка к экрану ---
     "Экран: {v0}": "Screen: {v0}",
     "Выберите экран": "Select a screen",

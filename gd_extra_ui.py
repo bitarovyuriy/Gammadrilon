@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -38,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import gd_alerts  # noqa: E402
 import gd_bg  # noqa: E402
 import gd_dialog  # noqa: E402
 import gd_extra  # noqa: E402
@@ -232,6 +234,50 @@ class ExtraPanel(QWidget):
         self.lbl_pause.setWordWrap(True)
         c6.addWidget(self.lbl_pause)
         lay.addWidget(card6)
+
+        # --- предупреждения о перегреве/нагрузке (по умолчанию выключены) ---
+        card7, c7 = make_card(
+            i18n.t("ПРЕДУПРЕЖДЕНИЯ О ТЕМПЕРАТУРЕ И НАГРУЗКЕ"),
+            i18n.t(
+                "Необязательные уведомления: срабатывают, только если значение держится выше порога указанное время, и не чаще выбранного интервала. Настройки не меняют систему."),
+        )
+        self.chk_alerts = QCheckBox(i18n.t("Включить предупреждения"))
+        c7.addWidget(self.chk_alerts)
+        alert_grid = QGridLayout()
+        alert_grid.setHorizontalSpacing(th.SPACE_M)
+        alert_grid.setVerticalSpacing(th.SPACE_XS)
+        self.spin_alert_cpu_temp = QSpinBox()
+        self.spin_alert_gpu_temp = QSpinBox()
+        self.spin_alert_cpu_load = QSpinBox()
+        self.spin_alert_gpu_load = QSpinBox()
+        self.spin_alert_sustain = QSpinBox()
+        self.spin_alert_cooldown = QSpinBox()
+        for spin in (self.spin_alert_cpu_temp, self.spin_alert_gpu_temp):
+            spin.setRange(40, 115)
+        for spin in (self.spin_alert_cpu_load, self.spin_alert_gpu_load):
+            spin.setRange(50, 100)
+        self.spin_alert_sustain.setRange(5, 600)
+        self.spin_alert_cooldown.setRange(1, 60)
+        alert_rows = (
+            (i18n.t("Температура CPU, °C"), self.spin_alert_cpu_temp),
+            (i18n.t("Температура GPU, °C"), self.spin_alert_gpu_temp),
+            (i18n.t("Нагрузка CPU, %"), self.spin_alert_cpu_load),
+            (i18n.t("Нагрузка GPU, %"), self.spin_alert_gpu_load),
+            (i18n.t("Держится, секунд"), self.spin_alert_sustain),
+            (i18n.t("Повтор не чаще, минут"), self.spin_alert_cooldown),
+        )
+        for row_index, (caption, spin) in enumerate(alert_rows):
+            alert_grid.addWidget(QLabel(caption), row_index, 0)
+            alert_grid.addWidget(spin, row_index, 1)
+        c7.addLayout(alert_grid)
+        for widget in (self.chk_alerts, self.spin_alert_cpu_temp, self.spin_alert_gpu_temp,
+                       self.spin_alert_cpu_load, self.spin_alert_gpu_load,
+                       self.spin_alert_sustain, self.spin_alert_cooldown):
+            if isinstance(widget, QCheckBox):
+                widget.toggled.connect(self._on_alert_settings_changed)
+            else:
+                widget.valueChanged.connect(self._on_alert_settings_changed)
+        lay.addWidget(card7)
         self._pause_timer = QTimer(self)
         self._pause_timer.setInterval(1000)
         self._pause_timer.timeout.connect(self._refresh_pause)
@@ -247,6 +293,29 @@ class ExtraPanel(QWidget):
         self._pause_timer.stop()
         super().hideEvent(a0)
 
+    def _on_alert_settings_changed(self, *args) -> None:
+        """Сохранить пороги предупреждений в настройки приложения."""
+        host = self.host
+        cfg = getattr(host, "config", None)
+        if not isinstance(cfg, dict):
+            return
+        settings = cfg.setdefault("settings", {})
+        settings.update({
+            "alerts_enabled": bool(self.chk_alerts.isChecked()),
+            "alerts_cpu_temp": int(self.spin_alert_cpu_temp.value()),
+            "alerts_gpu_temp": int(self.spin_alert_gpu_temp.value()),
+            "alerts_cpu_load": int(self.spin_alert_cpu_load.value()),
+            "alerts_gpu_load": int(self.spin_alert_gpu_load.value()),
+            "alerts_sustain_sec": int(self.spin_alert_sustain.value()),
+            "alerts_cooldown_sec": int(self.spin_alert_cooldown.value()) * 60,
+        })
+        save = getattr(host, "save_settings", None)
+        if callable(save):
+            try:
+                save()
+            except Exception:  # noqa: BLE001 — сбой записи не должен ронять панель
+                pass
+
     # -- данные --------------------------------------------------------------
     def refresh(self):
         ms = gd_extra.timer_ms()
@@ -255,6 +324,26 @@ class ExtraPanel(QWidget):
         note = gd_paths.mode_note()
         self.lbl_paths.setToolTip(note)
         self.lbl_paths.setText(re.sub(r"([/\\])", r"\1" + "\u200b", note))
+        cfg = getattr(self.host, "config", None)
+        raw_settings = (cfg.get("settings") if isinstance(cfg, dict) else None) or {}
+        alert_cfg = gd_alerts.settings_values(raw_settings)
+        for widget in (self.chk_alerts, self.spin_alert_cpu_temp, self.spin_alert_gpu_temp,
+                       self.spin_alert_cpu_load, self.spin_alert_gpu_load,
+                       self.spin_alert_sustain, self.spin_alert_cooldown):
+            widget.blockSignals(True)
+        try:
+            self.chk_alerts.setChecked(alert_cfg["enabled"])
+            self.spin_alert_cpu_temp.setValue(alert_cfg["cpu_temp"])
+            self.spin_alert_gpu_temp.setValue(alert_cfg["gpu_temp"])
+            self.spin_alert_cpu_load.setValue(alert_cfg["cpu_load"])
+            self.spin_alert_gpu_load.setValue(alert_cfg["gpu_load"])
+            self.spin_alert_sustain.setValue(alert_cfg["sustain_sec"])
+            self.spin_alert_cooldown.setValue(alert_cfg["cooldown_sec"] // 60)
+        finally:
+            for widget in (self.chk_alerts, self.spin_alert_cpu_temp, self.spin_alert_gpu_temp,
+                           self.spin_alert_cpu_load, self.spin_alert_gpu_load,
+                           self.spin_alert_sustain, self.spin_alert_cooldown):
+                widget.blockSignals(False)
         q = gd_profiles.load_quiet()
         self.chk_quiet.blockSignals(True)
         self.ed_start.blockSignals(True)

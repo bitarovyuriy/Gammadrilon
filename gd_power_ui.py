@@ -51,7 +51,9 @@ from PyQt5.QtWidgets import (  # noqa: E402
 )
 
 import gd_theme as th
+import gd_history  # noqa: E402
 import gd_i18n as i18n  # noqa: E402
+from gd_history_ui import HistoryChart  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PIPE_NAME = r"\\.\pipe\GammadrilonPower"
@@ -760,6 +762,31 @@ class PowerWindow(QWidget):
         lay2.addWidget(self.spark)
         root.addWidget(card2)
 
+        # --- история за 5 минут: графики нагрузки и температуры ---
+        card_hist, lay_hist = make_card(
+            i18n.t("ИСТОРИЯ CPU — 5 МИНУТ"),
+            i18n.t("Графики строятся по фоновым замерам за последние 5 минут: загрузка процессора и его температура. Нет датчика — линии нет, это не нулевая температура."),
+        )
+        self.lbl_hist_load = QLabel("—")
+        self.lbl_hist_load.setObjectName("Value")
+        self.chart_cpu_load = HistoryChart(gd_history.CPU_LOAD, 100.0)
+        row_hist_load = QHBoxLayout()
+        row_hist_load.addWidget(QLabel(i18n.t("Загрузка CPU")))
+        row_hist_load.addStretch(1)
+        row_hist_load.addWidget(self.lbl_hist_load)
+        lay_hist.addLayout(row_hist_load)
+        lay_hist.addWidget(self.chart_cpu_load)
+        self.lbl_hist_temp = QLabel(i18n.t("н/д"))
+        self.lbl_hist_temp.setObjectName("Value")
+        self.chart_cpu_temp = HistoryChart(gd_history.CPU_TEMP, 110.0)
+        row_hist_temp = QHBoxLayout()
+        row_hist_temp.addWidget(QLabel(i18n.t("Температура CPU")))
+        row_hist_temp.addStretch(1)
+        row_hist_temp.addWidget(self.lbl_hist_temp)
+        lay_hist.addLayout(row_hist_temp)
+        lay_hist.addWidget(self.chart_cpu_temp)
+        root.addWidget(card_hist)
+
         # --- точная настройка ---
         card3, lay3 = make_card(
             i18n.t("ТОЧНАЯ НАСТРОЙКА"),
@@ -1347,6 +1374,29 @@ class PowerWindow(QWidget):
         self.lbl_load.setText(f"{s['load_pct']:.0f}%" if s["load_pct"] is not None else "—")
         self.lbl_perf.setText(f"{s['perf_pct']:.0f}%" if s["perf_pct"] is not None else "—")
         self.lbl_temp.setText(i18n.t("н/д") if s["temp_c"] is None else f"{s['temp_c']:.0f}°C")
+        if getattr(self, "_standalone", False) and "load_pct" in s:
+            try:
+                gd_history.record_cpu(s)
+            except Exception:  # noqa: BLE001
+                pass
+        hist_load = gd_history.latest(gd_history.CPU_LOAD)
+        hist_temp = gd_history.latest(gd_history.CPU_TEMP)
+        lbl = getattr(self, "lbl_hist_load", None)
+        if lbl is not None:
+            lbl.setText(
+                f"{hist_load[1]:.0f}%" if hist_load is not None
+                else (f"{s['load_pct']:.0f}%" if s.get("load_pct") is not None else "—"))
+        lbl = getattr(self, "lbl_hist_temp", None)
+        if lbl is not None:
+            if hist_temp is not None:
+                lbl.setText(f"{hist_temp[1]:.0f}°C")
+            else:
+                lbl.setText(i18n.t("н/д") if s.get("temp_c") is None
+                            else f"{s['temp_c']:.0f}°C")
+        for attr in ("chart_cpu_load", "chart_cpu_temp"):
+            chart = getattr(self, attr, None)
+            if chart is not None:
+                chart.refresh()
 
     def _sensors_sample(self) -> dict:
         if not hasattr(self, "_sensors"):

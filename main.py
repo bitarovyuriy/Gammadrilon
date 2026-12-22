@@ -526,6 +526,14 @@ DEFAULT_CONFIG: dict = {
         # отметка последней проверки, чтобы вкладка не дёргала GitHub API
         "zapret_auto_update_check": True,
         "zapret_update_last_check": 0,
+        # предупреждения по истории метрик — по умолчанию выключены
+        "alerts_enabled": False,
+        "alerts_cpu_temp": 90,
+        "alerts_gpu_temp": 85,
+        "alerts_cpu_load": 95,
+        "alerts_gpu_load": 95,
+        "alerts_sustain_sec": 60,
+        "alerts_cooldown_sec": 900,
     },
     "presets": [
         {
@@ -1693,6 +1701,11 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         self._ddc_timer.setSingleShot(True)
         self._ddc_timer.setInterval(300)
         self._ddc_timer.timeout.connect(self._ddc_apply)
+        # проверка порогов по истории метрик — без отдельного потока, раз в 5 с
+        self._alert_timer = QTimer(self)
+        self._alert_timer.setInterval(5000)
+        self._alert_timer.timeout.connect(self._check_alerts)
+        self._alert_timer.start()
 
         self.setWindowTitle(APP_NAME)
         self.resize(self.compact_size)
@@ -3466,6 +3479,57 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
             if session is not None and hasattr(self.tray, "set_active_mode"):
                 self.tray.set_active_mode(getattr(session, "uid", "normal"))
         except Exception:  # noqa: BLE001 — галка режима не должна ломать тултип
+            pass
+
+    def _check_alerts(self) -> None:
+        """Проверить пороги истории; предупредить, если долго держится выше."""
+        if getattr(self, "is_quitting", False):
+            return
+        try:
+            import gd_alerts
+
+            alerts = gd_alerts.check(self.config.get("settings") or {})
+        except Exception:  # noqa: BLE001 — проверка не должна мешать окну
+            return
+        for alert in alerts:
+            self._show_metric_alert(alert)
+
+    def _show_metric_alert(self, alert: dict) -> None:
+        metric = str(alert.get("metric") or "")
+        value = float(alert.get("value") or 0)
+        threshold = float(alert.get("threshold") or 0)
+        sustain = int(alert.get("sustain_sec") or 0)
+        if metric == "cpu_temp":
+            text = i18n.t(
+                "Температура CPU {v0:.0f} °C держится выше {v1:.0f} °C уже {v2} с.",
+                v0=value, v1=threshold, v2=sustain)
+        elif metric == "gpu_temp":
+            text = i18n.t(
+                "Температура GPU {v0:.0f} °C держится выше {v1:.0f} °C уже {v2} с.",
+                v0=value, v1=threshold, v2=sustain)
+        elif metric == "cpu_load":
+            text = i18n.t(
+                "Загрузка CPU {v0:.0f} % держится выше {v1:.0f} % уже {v2} с.",
+                v0=value, v1=threshold, v2=sustain)
+        elif metric == "gpu_load":
+            text = i18n.t(
+                "Загрузка GPU {v0:.0f} % держится выше {v1:.0f} % уже {v2} с.",
+                v0=value, v1=threshold, v2=sustain)
+        else:
+            return
+        title = i18n.t("Gammadrilon: предупреждение")
+        tray = getattr(self, "tray", None)
+        if tray is not None and not self.isVisible() and hasattr(tray, "showMessage"):
+            try:
+                tray.showMessage(title, text, QSystemTrayIcon.Warning, 8000)
+                return
+            except Exception:  # noqa: BLE001 — нет трея, покажем тост
+                pass
+        try:
+            import gd_toast
+
+            gd_toast.show_toast(text, "warn")
+        except Exception:  # noqa: BLE001
             pass
 
     def _sync_tray_modes(self) -> None:

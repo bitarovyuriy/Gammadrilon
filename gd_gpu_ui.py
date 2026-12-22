@@ -53,6 +53,8 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import gd_bg  # noqa: E402
+import gd_history  # noqa: E402
+from gd_history_ui import HistoryChart  # noqa: E402
 import gd_devices  # noqa: E402
 import gd_gpu  # noqa: E402
 import gd_paths  # noqa: E402
@@ -410,6 +412,31 @@ class GpuWidget(QWidget):
         lay2.addWidget(self.lbl_mem)
         root.addWidget(card2)
 
+        # --- история за 5 минут: нагрузка и температура GPU ---
+        card_hist, lay_hist = make_card(
+            i18n.t("ИСТОРИЯ GPU — 5 МИНУТ"),
+            i18n.t("Графики строятся по фоновым замерам драйвера за последние 5 минут. Нет датчика или GPU не отвечает — линии нет, это не нулевая температура."),
+        )
+        self.lbl_hist_load = QLabel("—")
+        self.lbl_hist_load.setObjectName("Value")
+        self.chart_gpu_load = HistoryChart(gd_history.GPU_LOAD, 100.0)
+        row_hist_load = QHBoxLayout()
+        row_hist_load.addWidget(QLabel(i18n.t("Загрузка GPU")))
+        row_hist_load.addStretch(1)
+        row_hist_load.addWidget(self.lbl_hist_load)
+        lay_hist.addLayout(row_hist_load)
+        lay_hist.addWidget(self.chart_gpu_load)
+        self.lbl_hist_temp = QLabel("—")
+        self.lbl_hist_temp.setObjectName("Value")
+        self.chart_gpu_temp = HistoryChart(gd_history.GPU_TEMP, 110.0)
+        row_hist_temp = QHBoxLayout()
+        row_hist_temp.addWidget(QLabel(i18n.t("Температура GPU")))
+        row_hist_temp.addStretch(1)
+        row_hist_temp.addWidget(self.lbl_hist_temp)
+        lay_hist.addLayout(row_hist_temp)
+        lay_hist.addWidget(self.chart_gpu_temp)
+        root.addWidget(card_hist)
+
         # --- лимит мощности ---
         card3, lay3 = make_card(
             i18n.t("ЛИМИТ МОЩНОСТИ"),
@@ -523,6 +550,14 @@ class GpuWidget(QWidget):
             self._gpu_stale = True
             for label in (self.lbl_temp, self.lbl_clk, self.lbl_pl, self.lbl_util, self.lbl_mem):
                 label.setText("—")
+            for attr in ("lbl_hist_load", "lbl_hist_temp"):
+                label = getattr(self, attr, None)
+                if label is not None:
+                    label.setText("—")
+            for attr in ("chart_gpu_load", "chart_gpu_temp"):
+                chart = getattr(self, attr, None)
+                if chart is not None:
+                    chart.refresh()
             return
         if info["stale"]:
             self._gpu_warn.setText(i18n.t("Данные GPU устарели: {v0:.0f} с.", v0=info["age"] or 0))
@@ -554,6 +589,22 @@ class GpuWidget(QWidget):
             self.lbl_pl.setText(i18n.t("{v0:.0f}/{v1:.0f} Вт", v0=pl, v1=pl_max))
         util = st.get("util")
         self.lbl_util.setText(f"{util:.0f} %" if util is not None else "—")
+        hist_load = gd_history.latest(gd_history.GPU_LOAD)
+        hist_temp = gd_history.latest(gd_history.GPU_TEMP)
+        lbl = getattr(self, "lbl_hist_load", None)
+        if lbl is not None:
+            lbl.setText(
+                f"{hist_load[1]:.0f}%" if hist_load is not None
+                else (f"{util:.0f}%" if util is not None else "—"))
+        lbl = getattr(self, "lbl_hist_temp", None)
+        if lbl is not None:
+            lbl.setText(
+                f"{hist_temp[1]:.0f}°C" if hist_temp is not None
+                else (f"{temp:.0f}°C" if temp is not None else "—"))
+        for attr in ("chart_gpu_load", "chart_gpu_temp"):
+            chart = getattr(self, attr, None)
+            if chart is not None:
+                chart.refresh()
         mem = ""
         clock_mem = st.get("clock_mem")
         if clock_mem:
