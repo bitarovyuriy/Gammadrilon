@@ -61,6 +61,8 @@ NEUTRAL = th.MUTED
 class TrayAssistant(QSystemTrayIcon):
     cpuProfileRequested = pyqtSignal(str)
     gpuProfileRequested = pyqtSignal(str)
+    modeRequested = pyqtSignal(str)
+    menuAboutToShow = pyqtSignal()
     perfToggleRequested = pyqtSignal()
     showRequested = pyqtSignal()
     paletteRequested = pyqtSignal()
@@ -86,6 +88,14 @@ class TrayAssistant(QSystemTrayIcon):
 
         self._cpu_actions: dict[str, QAction] = {}
         self._gpu_actions: dict[str, QAction] = {}
+        self._mode_actions: dict[str, QAction] = {}
+        self._mode_menu = None
+        self._active_mode = "normal"
+        self._modes: list[tuple[str, str]] = [
+            ("normal", i18n.t("Обычный")), ("edit", i18n.t("Монтаж")),
+            ("game", i18n.t("Игра")), ("night", i18n.t("Ночь")),
+            ("eco", i18n.t("Экономия")),
+        ]
         self._perf_limited = False     # галка «Переключить производительность»
         self._tip: str | None = None       # кэш тултипа: explorer не дёргаем зря
         self._icon_key = None              # кэш отрисовки иконки (цвет + мигание)
@@ -142,6 +152,10 @@ class TrayAssistant(QSystemTrayIcon):
         self._perf_act.setChecked(self._perf_limited)
         self._perf_act.triggered.connect(self.perfToggleRequested.emit)
 
+        self._mode_menu = menu.addMenu(i18n.t("tray.mode_menu"))
+        self._fill_mode_menu()
+        menu.aboutToShow.connect(self.menuAboutToShow.emit)
+
         util_menu = menu.addMenu(i18n.t("tray.utils_menu"))
         a = util_menu.addAction(i18n.t("tray.palette"))
         a.triggered.connect(self.paletteRequested.emit)
@@ -174,6 +188,43 @@ class TrayAssistant(QSystemTrayIcon):
             previous.deleteLater()
 
     # -- иконка ------------------------------------------------------------
+    def _fill_mode_menu(self):
+        """Пересобрать подменю режимов: встроенные и свои из конфига."""
+        menu = self._mode_menu
+        if menu is None:
+            return
+        menu.clear()
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        self._mode_actions = {}
+        for uid, label in self._modes:
+            action = menu.addAction(str(label))
+            if action is None:
+                continue
+            action.setCheckable(True)
+            action.setChecked(uid == self._active_mode)
+            action.triggered.connect(
+                lambda _=False, mode_id=uid: self.modeRequested.emit(mode_id))
+            group.addAction(action)
+            self._mode_actions[uid] = action
+        self._mode_group = group
+
+    def set_modes(self, modes, active="normal"):
+        """Список пунктов подменю «Режим»: dict uid→name или список пар."""
+        items = list(modes.items()) if isinstance(modes, dict) else list(modes or ())
+        wanted = [(str(uid), str(label)) for uid, label in items if str(uid)]
+        if wanted != self._modes:
+            self._modes = wanted
+            self._active_mode = str(active or "normal")
+            self._fill_mode_menu()
+        else:
+            self.set_active_mode(active)
+
+    def set_active_mode(self, active):
+        self._active_mode = str(active or "normal")
+        for uid, action in self._mode_actions.items():
+            action.setChecked(uid == self._active_mode)
+
     def set_theme_checked(self, light: bool):
         """Галка «Светлая тема» — текущее состояние."""
         try:

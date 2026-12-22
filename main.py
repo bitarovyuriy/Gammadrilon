@@ -1984,6 +1984,13 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
             tray.show()
         except Exception:  # noqa: BLE001 — значок не повод падать
             return
+        # Меню после перезапуска Проводника: пересобрать и вернуть галку режима.
+        try:
+            if hasattr(tray, "retranslate"):
+                tray.retranslate()
+            self._sync_tray_modes()
+        except Exception:  # noqa: BLE001
+            pass
         self.set_status(i18n.t("Explorer перезапустился — значок вернулся в трей"))
 
     def build_ui(self):
@@ -3364,6 +3371,8 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         self.tray.showRequested.connect(self.show_window)
         self.tray.cpuProfileRequested.connect(self.on_cpu_profile)
         self.tray.gpuProfileRequested.connect(self.on_gpu_profile)
+        self.tray.modeRequested.connect(self.on_tray_mode)
+        self.tray.menuAboutToShow.connect(self._sync_tray_modes)
         self.tray.perfToggleRequested.connect(lambda: self._on_perf_toggle(source=i18n.t("трей")))
         self.tray.paletteRequested.connect(self.open_palette)
         self.tray.journalRequested.connect(self.open_journal)
@@ -3379,6 +3388,7 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         except Exception:  # noqa: BLE001
             limited = False
         self.tray.set_perf_limited(limited)
+        self._sync_tray_modes()
         self.tray.show()
         gd_boot.mark("tray-shown")
 
@@ -3411,6 +3421,45 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         tip = build_tooltip(cpu_profile, snap.get("cpu"), self._gpu_cache,
                             gpu_profile, snap.get("ram"))
         self.tray.refresh(cpu_profile, gpu_profile, tip)
+        try:
+            session = getattr(self, "changes", None)
+            if session is not None and hasattr(self.tray, "set_active_mode"):
+                self.tray.set_active_mode(getattr(session, "uid", "normal"))
+        except Exception:  # noqa: BLE001 — галка режима не должна ломать тултип
+            pass
+
+    def _sync_tray_modes(self) -> None:
+        """Передать трею актуальные встроенные/свои режимы и активную галку."""
+        tray = getattr(self, "tray", None)
+        if tray is None or not hasattr(tray, "set_modes"):
+            return
+        try:
+            import gd_modes
+
+            modes = gd_modes.labels(self.config)
+            session = getattr(self, "changes", None)
+            active = getattr(session, "uid", "normal") if session is not None else "normal"
+            tray.set_modes(modes, active)
+        except Exception:  # noqa: BLE001 — меню не повод падать
+            pass
+
+    def on_tray_mode(self, uid: str) -> None:
+        """Выбрать общий/свой режим из трея, не открывая главное окно.
+
+        Итог и отказ (включая нехватку прав) показываются тостом: окно в этот
+        момент обычно скрыто. Галка трея обновится после подтверждения в
+        `_tray_tick`/`notify`, а не по самому клику.
+        """
+        session = getattr(self, "changes", None)
+        if session is None:
+            return
+        try:
+            ok = session.mode(uid, origin=i18n.t("трей"), announce=True)
+        except Exception as exc:  # noqa: BLE001
+            self._report_failure(i18n.t("Режим не переключён: {v0}", v0=exc))
+            return
+        if ok is False:
+            return
 
     # -- движок правил (ТЗ 5.4) --------------------------------------------
     def automation_pause_remaining(self) -> int:
@@ -3874,6 +3923,7 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         self._retranslate_tabs()
         try:
             self.tray.retranslate()
+            self._sync_tray_modes()
             self.tray.set_theme_checked(th.active_name() == "light")
         except Exception:  # noqa: BLE001
             pass

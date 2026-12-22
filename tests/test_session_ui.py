@@ -144,6 +144,48 @@ def test_active_mode_shows_who_enabled_it_and_clears_on_normal(rig):
     assert x.s.active_source() == ""
 
 
+def test_tray_announcement_toasts_once_with_tray_source(rig, monkeypatch):
+    import gd_i18n as i18n
+    import gd_toast
+
+    toast = Mock()
+    monkeypatch.setattr(gd_toast, "show_toast", toast)
+    x = rig
+    import gd_session_ui as ui
+
+    monkeypatch.setattr(x.s, "notify", ui.Session.notify.__get__(x.s))
+    assert x.s.mode("night", origin=i18n.t("трей"), announce=True)
+    x.drain()
+
+    assert x.s.active_source() == i18n.t("трей")
+    assert toast.call_count == 1
+    assert toast.call_args.args[1] == "ok"
+    assert "включил: трей" in toast.call_args.args[0]
+
+
+def test_tray_refusal_toasts_rights_reason_and_keeps_previous_mode(rig, monkeypatch):
+    import gd_changes
+    import gd_i18n as i18n
+    import gd_toast
+
+    bad = gd_changes.Result()
+    bad.fail("gpu", "хелпер не запустился (нужны права администратора)")
+    monkeypatch.setattr(gd_changes, "change", lambda *a, **k: bad)
+    toast = Mock()
+    monkeypatch.setattr(gd_toast, "show_toast", toast)
+    x = rig
+    import gd_session_ui as ui
+
+    monkeypatch.setattr(x.s, "notify", ui.Session.notify.__get__(x.s))
+    assert x.s.mode("game", origin=i18n.t("трей"), announce=True)
+    x.drain()
+
+    assert x.s.uid == "normal"
+    assert toast.call_count == 1
+    assert toast.call_args.args[1] == "warn"
+    assert "GPU — нужны права администратора" in toast.call_args.args[0]
+
+
 def test_auto_mode_shows_application_source(rig):
     x = rig
     assert x.s.focus("sample.exe")

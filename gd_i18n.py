@@ -70,6 +70,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tray.cpu_restore": "Исходная схема",
         "tray.gpu_restore": "Исходный лимит",
         "tray.perf_toggle": "Переключить производительность",
+        "tray.mode_menu": "Режим",
         "tray.utils_menu": "Утилиты",
         "tray.palette": "Палитра команд",
         "tray.diagnose": "Диагностика",
@@ -516,6 +517,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tray.cpu_restore": "Original scheme",
         "tray.gpu_restore": "Original limit",
         "tray.perf_toggle": "Toggle performance",
+        "tray.mode_menu": "Mode",
         "tray.utils_menu": "Utilities",
         "tray.palette": "Command palette",
         "tray.diagnose": "Diagnostics",
@@ -2605,6 +2607,7 @@ DIRECT: dict[str, str] = {
         "Automation paused for {v0} min. Rules and auto-profiles do not switch settings.",
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
+    "Режим не переключён: {v0}": "Mode not switched: {v0}",
     "включил: {v0}": "enabled by: {v0}",
     "Включил: {v0}": "Enabled by: {v0}",
     # --- предпросмотр архива диагностики ---

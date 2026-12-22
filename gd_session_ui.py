@@ -58,6 +58,7 @@ class Session:
         self._pending_exit = False
         self._working = False
         self.note = ""
+        self._announce_note = False
         self.timer = QTimer(host)
         self.timer.setInterval(200)
         self.timer.timeout.connect(self.tick)
@@ -157,6 +158,14 @@ class Session:
         if note is not None:
             self.note = note
             h.set_status(note, ok=ok)
+            if self._announce_note:
+                self._announce_note = False
+                try:
+                    import gd_toast
+
+                    gd_toast.show_toast(note, "ok" if ok else "warn")
+                except Exception:  # noqa: BLE001 — тост не должен ронять смену режима
+                    pass
         panel = getattr(getattr(h, "_home_page", None), "modes", None)
         if panel is not None:
             panel.refresh()
@@ -276,12 +285,15 @@ class Session:
 
         self._run(lambda: changes.restore(port, before, after), done)
 
-    def mode(self, uid, *, preview=False, exe="", draft=None):
+    def mode(self, uid, *, preview=False, exe="", draft=None, origin=None, announce=False):
+        self._announce_note = bool(announce)
         if self.busy():
             self.notify(i18n.t("занято: операция уже выполняется"), False)
             return False
         if not exe and self.auto.exe:
-            return self._release(self.auto, after=lambda: self.mode(uid, preview=preview, draft=draft))
+            self._announce_note = False
+            return self._release(self.auto, after=lambda: self.mode(
+                uid, preview=preview, draft=draft, origin=origin, announce=announce))
         previous = self.auto if exe else self.manual
         if uid == "normal" and draft is None:
             if not previous.before:
@@ -298,14 +310,16 @@ class Session:
             self.notify(str(exc), False)
             return False
         title = draft["name"] if draft else gd_modes.labels(h.config)[uid]
-        source = i18n.t("Автопрофиль: {v0}", v0=exe) if exe else i18n.t("Главный экран")
+        source = origin or (i18n.t("Автопрофиль: {v0}", v0=exe) if exe else i18n.t("Главный экран"))
         optional = set()
         if not draft and uid in gd_modes.BUILTINS:
             optional = (set(targets) & {"ddc", "gpu", "hz", "cpu"}) - previous.before.keys()
         port = self.ports(background=bool(exe))
         # Не унаследовать параметры, которых в новом режиме нет.
         requests = {**previous.before, **targets}
+        self._announce_note = False
         self.notify(i18n.t("Переключаю профили…"))
+        self._announce_note = bool(announce)
 
         def done(result):
             self.sync(result.after)
