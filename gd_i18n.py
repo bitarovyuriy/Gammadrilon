@@ -2618,6 +2618,52 @@ DIRECT: dict[str, str] = {
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
     "Режим не переключён: {v0}": "Mode not switched: {v0}",
+    # --- импорт настроек: предпросмотр и бэкапы (включая виджеты) ---
+    "Импортировать": "Import",
+    "Импорт отменён — файлы не изменены.": "Import cancelled — no files changed.",
+    "файл не читается как JSON": "the file is not readable as JSON",
+    "Файл создан более новой версией Gammadrilon (формат {v0}) — сначала обновите программу.":
+        "The file was created by a newer Gammadrilon (format {v0}) — update the app first.",
+    "Формат файла старый ({v0}) — импорт по знакомым разделам.":
+        "The file format is old ({v0}) — imported by known sections.",
+    "Виджеты в файле не переносятся (старый формат) — текущая раскладка останется.":
+        "Widgets are not transferred (old format) — the current layout will stay.",
+    "Виджеты в файле не переносятся (старый формат) — текущая раскладка осталась.":
+        "Widgets are not transferred (old format) — the current layout stayed.",
+    "Раздел «виджеты» повреждён и не будет импортирован — текущая раскладка останется.":
+        "The widgets section is damaged and will not be imported — the current layout will stay.",
+    "Раздел «виджеты» повреждён и не импортирован — текущая раскладка осталась.":
+        "The widgets section is damaged and was not imported — the current layout stayed.",
+    "Виджеты не импортированы: {v0}.": "Widgets were not imported: {v0}.",
+    "виджеты": "widgets",
+    "раскладка виджетов (строк: {v0}, плиток: {v1})":
+        "widget layout (rows: {v0}, tiles: {v1})",
+    "настройки приложения и пресеты гаммы (режимов: {v0}, пресетов: {v1})":
+        "application settings and gamma presets (modes: {v0}, presets: {v1})",
+    "Будут заменены: {v0}.": "Will be replaced: {v0}.",
+    "Перед импортом сохранятся резервные копии: {v0}.":
+        "Backup copies will be saved before import: {v0}.",
+    "Резервные копии: {v0}.": "Backup copies: {v0}.",
+    "Не удалось сохранить резервную копию перед импортом: {v0}":
+        "Could not save a backup before import: {v0}",
+    "Раздел «настройки приложения» пуст или повреждён — пропустится.":
+        "The application settings section is empty or damaged — skipped.",
+    "Правила: будет отброшено повреждённых записей — {v0}.":
+        "Rules: damaged records to drop — {v0}.",
+    "Правила: все записи повреждены — текущие правила останутся.":
+        "Rules: all records are damaged — current rules will stay.",
+    "Раздел «правила» повреждён и не будет импортирован.":
+        "The rules section is damaged and will not be imported.",
+    "Тихий час не будет импортирован: неверные поля — {v0}.":
+        "Quiet hour will not be imported: invalid fields — {v0}.",
+    "Тихий час: неверные поля будут приведены к безопасным значениям — {v0}.":
+        "Quiet hour: invalid fields will be reset to safe values — {v0}.",
+    "Раздел «тихий час» повреждён и не будет импортирован.":
+        "The quiet hour section is damaged and will not be imported.",
+    "Раздел «автоочистка ОЗУ» пуст или повреждён — пропустится.":
+        "The RAM auto-clean section is empty or damaged — skipped.",
+    "Раздел «DNS» в файле не переносится: DNS меняется только через вкладку «DNS» вручную.":
+        "The DNS section is not transferred: DNS is changed only manually on the DNS tab.",
     "включил: {v0}": "enabled by: {v0}",
     "Включил: {v0}": "Enabled by: {v0}",
     # --- предпросмотр архива диагностики ---

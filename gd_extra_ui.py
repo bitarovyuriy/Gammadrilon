@@ -620,6 +620,18 @@ class ExtraPanel(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, i18n.t("Импорт настроек"), "", "JSON (*.json)")
         if not path:
             return
+        ok, preview = gd_profiles.preview_import(path)
+        if not ok:
+            self._set_status(self.lbl_prof, str(preview), ok=False)
+            return
+        lines = preview.get("lines") if isinstance(preview, dict) else None
+        text = "\n".join(lines or [])
+        if not gd_dialog.confirm(
+            self, i18n.t("Импорт настроек"), text,
+            confirm_text=i18n.t("Импортировать"), destructive=True,
+        ):
+            self._set_status(self.lbl_prof, i18n.t("Импорт отменён — файлы не изменены."))
+            return
         # Настройки приложения применяет окно: только оно знает путь конфига и
         # умеет проверить чужой файл по структуре умолчаний.
         apply_settings = getattr(self.host, "import_app_settings", None) if self.host is not None else None
@@ -632,6 +644,10 @@ class ExtraPanel(QWidget):
                 rules = page.section_widget("rules")
                 if rules is not None and hasattr(rules, "reload"):
                     rules.reload()
+        if ok:
+            home = getattr(self.host, "_home_page", None)
+            if home is not None and hasattr(home, "reload"):
+                home.reload()          # импортированная раскладка видна сразу
         self._set_status(self.lbl_prof, msg, ok=ok)
         if ok:
             self.refresh()

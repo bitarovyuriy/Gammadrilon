@@ -18,6 +18,7 @@ import gd_profiles  # noqa: E402 — путь проекта добавлен в
 
 def _patch_reads(monkeypatch):
     """Подменить системные чтения экспорта: тест не должен зависеть от машины."""
+    import gd_dashboard
     import gd_dns
     import gd_rules
 
@@ -25,6 +26,7 @@ def _patch_reads(monkeypatch):
     monkeypatch.setattr(gd_dns, "current_state", lambda: {})
     monkeypatch.setattr(gd_profiles, "load_quiet", lambda: {})
     monkeypatch.setattr(gd_profiles, "_read_autoclean", lambda: {})
+    monkeypatch.setattr(gd_dashboard, "load_layout", lambda: gd_dashboard.default_layout())
 
 
 def test_export_without_settings_keeps_old_shape(tmp_path, monkeypatch):
