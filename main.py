@@ -2523,6 +2523,40 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         left_layout.addWidget(hz_card)
         self._start_hz_probe()
 
+        # ---------- цвет: что реально сообщает Windows (не калибровка) --------
+        color_card, color_layout = self.make_card()
+        color_head = QHBoxLayout()
+        color_head.setContentsMargins(0, 0, 0, 0)
+        color_head.setSpacing(th.SPACE_S)
+        color_title = QLabel()
+        self.bind_text(color_title, "Состояние цвета (Windows)")
+        color_title.setObjectName("SectionTitle")
+        self.color_refresh = QPushButton()
+        self.bind_text(self.color_refresh, "Обновить")
+        self.tune_button(self.color_refresh)
+        self.color_refresh.clicked.connect(self.refresh_color_status)
+        color_head.addWidget(color_title)
+        color_head.addStretch(1)
+        color_head.addWidget(self.color_refresh)
+        color_layout.addLayout(color_head)
+
+        self.color_hdr = QLabel("…")
+        self.color_hdr.setObjectName("RowValue")
+        self.color_night = QLabel("…")
+        self.color_night.setObjectName("RowValue")
+        self.color_profile = QLabel("…")
+        self.color_profile.setObjectName("RowValue")
+        self.color_profile.setWordWrap(True)
+        for widget in (self.color_hdr, self.color_night, self.color_profile):
+            color_layout.addWidget(widget)
+        color_note = QLabel()
+        self.bind_text(color_note,
+                       "Сведения Windows: HDR, ночной свет и назначенный профиль. Это не калибровка монитора.")
+        color_note.setObjectName("CardHint")
+        color_note.setWordWrap(True)
+        color_layout.addWidget(color_note)
+        left_layout.addWidget(color_card)
+
         left_layout.addStretch()
 
         footer = QLabel()
@@ -2545,6 +2579,7 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
 
         self._add_page(gamma_page, "tab.gamma")
         gd_boot.mark("page:gamma")
+        QTimer.singleShot(300, self.refresh_color_status)
 
         if str(app_dir()) not in sys.path:
             sys.path.insert(0, str(app_dir()))

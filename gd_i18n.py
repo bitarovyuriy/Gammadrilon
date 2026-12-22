@@ -2618,6 +2618,15 @@ DIRECT: dict[str, str] = {
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
     "Режим не переключён: {v0}": "Mode not switched: {v0}",
+    # --- сведения Windows о цвете (не калибровка) ---
+    "Состояние цвета (Windows)": "Color status (Windows)",
+    "Сведения Windows: HDR, ночной свет и назначенный профиль. Это не калибровка монитора.":
+        "Windows reports HDR, night light and the assigned profile. This is not monitor calibration.",
+    "Windows не сообщает": "Windows does not report",
+    "Ночной свет: {v0}": "Night light: {v0}",
+    "Цветовой профиль: {v0}": "Color profile: {v0}",
+    "включён": "on",
+    "выключен": "off",
     # --- импорт настроек: предпросмотр и бэкапы (включая виджеты) ---
     "Импортировать": "Import",
     "Импорт отменён — файлы не изменены.": "Import cancelled — no files changed.",

@@ -295,6 +295,43 @@ class GammaControls:
             request.finished(ok)
         self._submit_gamma()
 
+    def refresh_color_status(self: MainWindow) -> None:
+        """Прочитать у Windows HDR, ночной свет и ICM-профиль (фоном)."""
+        button = getattr(self, "color_refresh", None)
+        if gd_bg.is_running(getattr(self, "_color_status_worker", None)):
+            return
+        if button is not None:
+            button.setEnabled(False)
+        self._color_status_worker = gd_bg.submit(
+            gd_display.color_status, self._color_status_done, parent=self)
+
+    def _color_status_done(self: MainWindow, status) -> None:
+        button = getattr(self, "color_refresh", None)
+        if button is not None:
+            button.setEnabled(True)
+        if getattr(self, "is_quitting", False):
+            return
+        if not isinstance(status, dict):
+            status = {}
+
+        def word(value):
+            if value is True:
+                return i18n.t("включён")
+            if value is False:
+                return i18n.t("выключен")
+            return i18n.t("Windows не сообщает")
+
+        if hasattr(self, "color_hdr"):
+            self.color_hdr.setText(i18n.t("HDR: {v0}", v0=word(status.get("hdr"))))
+        if hasattr(self, "color_night"):
+            self.color_night.setText(i18n.t(
+                "Ночной свет: {v0}", v0=word(status.get("night_light"))))
+        if hasattr(self, "color_profile"):
+            profile = status.get("profile")
+            self.color_profile.setText(i18n.t(
+                "Цветовой профиль: {v0}",
+                v0=str(profile) if profile else i18n.t("Windows не сообщает")))
+
     def _gamma_failure_status(self: MainWindow) -> str:
         """Честно объясняем отказ: чаще всего Windows не даёт менять гамму при HDR."""
         if gd_display.hdr_active():

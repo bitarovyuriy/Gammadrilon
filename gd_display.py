@@ -12,6 +12,7 @@ None — система не дала ответ (старая или неста
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
 
 _QDC_ONLY_ACTIVE_PATHS = 0x00000002
 _GET_ADVANCED_COLOR_INFO = 9
@@ -107,8 +108,115 @@ def _hdr_active_impl() -> bool | None:
         ctypes.memmove(info.header.adapterId, ctypes.addressof(raw) + _TARGET_ADAPTER_OFFSET, 8)
         info.header.id = ctypes.c_uint32.from_buffer(raw, _TARGET_ID_OFFSET).value
         if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) != 0:
-            continue
+            return None                 # часть путей не ответила — не выдаём за «выключен»
         answered = True
         if (info.value >> 1) & 1:   # advancedColorEnabled
             return True
     return False if answered else None
+
+
+def _night_light_data() -> bytes | None:
+    """Байты состояния ночного света из CloudStore (только чтение)."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+
+    base = (r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store"
+            r"\DefaultAccount")
+
+    def walk(path: str, depth: int) -> bytes | None:
+        try:
+            root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+        except OSError:
+            return None
+        with root:
+            try:
+                count = winreg.QueryInfoKey(root)[0]
+            except OSError:
+                return None
+            for index in range(count):
+                try:
+                    name = winreg.EnumKey(root, index)
+                except OSError:
+                    continue
+                sub = path + "\\" + name
+                if "bluelightreductionstate" in name.lower():
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as key:
+                            for value_name in ("Data", ""):
+                                try:
+                                    data, _kind = winreg.QueryValueEx(key, value_name)
+                                except OSError:
+                                    continue
+                                if isinstance(data, (bytes, bytearray)):
+                                    return bytes(data)
+                    except OSError:
+                        pass
+                if depth > 0:
+                    found = walk(sub, depth - 1)
+                    if found is not None:
+                        return found
+        return None
+
+    return walk(base, 3)
+
+
+def night_light_enabled() -> bool | None:
+    """Ночной свет включён? ``None`` — Windows не отдала состояние."""
+    try:
+        data = _night_light_data()
+        if data is None or len(data) <= 18:
+            return None
+        if data[18] == 0x15:
+            return True
+        if data[18] == 0x13:
+            return False
+        return None
+    except Exception:  # noqa: BLE001 — диагностика не должна мешать работе
+        return None
+
+
+def color_profile_name() -> str | None:
+    """Имя ICM-профиля активного экрана; ``None`` — Windows не ответила."""
+    try:
+        return _color_profile_name_impl()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _color_profile_name_impl() -> str | None:
+    gdi32 = ctypes.WinDLL("gdi32")
+    user32 = ctypes.WinDLL("user32")
+    gdi32.GetICMProfileW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_wchar_p,
+    ]
+    gdi32.GetICMProfileW.restype = ctypes.c_int32
+    user32.GetDC.argtypes = [ctypes.c_void_p]
+    user32.GetDC.restype = ctypes.c_void_p
+    user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.ReleaseDC.restype = ctypes.c_int32
+
+    hdc = user32.GetDC(None)
+    if not hdc:
+        return None
+    try:
+        size = ctypes.c_uint32(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not gdi32.GetICMProfileW(hdc, ctypes.byref(size), buffer):
+            return None
+        name = buffer.value.strip()
+        return Path(name).name if name else None
+    finally:
+        user32.ReleaseDC(None, hdc)
+
+
+def color_status() -> dict:
+    """Сведения Windows о цвете. Не калибровка: только чтение флагов/профиля."""
+    return {
+        "hdr": hdr_active(),
+        "night_light": night_light_enabled(),
+        "profile": color_profile_name(),
+    }
