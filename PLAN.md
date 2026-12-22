@@ -17,6 +17,24 @@
 
 ## Сейчас
 
+- Сборка и обновление: `tools/make_build_info.py` + `gd_buildinfo.py` — один
+  `build_info.json` на запуск (`build_id` = версия+UTC+git+dirty), вшит в оба
+  exe и корень портативной папки/zip/установщик; `build_release.ps1` сам
+  генерирует его до обеих сборок, проверяет `--build-id-file` у обоих exe и
+  печатает подтверждение; кириллица в пути обходится временным `subst`.
+  Обновление: `prepare_update` берёт build id из ZIP, helper после замены
+  сверяет `--build-id` (или версию для onefile), пишет события `build id ok`/
+  `selftest ok`/`restart ok`, обновляет/откатывает и корневой `build_info.json`;
+  несовпадение/битый `_internal` откатываются. Проверено: `test_build_info.py`,
+  `test_build_update.py`, существующие `test_autoupdate.py`; реальная сборка
+  `v3.7.0+20261222-025915.ga83d3e62b4b4` (EXE 41 267 331 Б sha256 `018dc0e2…`,
+  zip 38 134 737 Б sha256 `13e5ed79…`, Setup 28 653 125 Б sha256 `d9874ef1…`),
+  portable/onefile selftest 16/16; реальное обновление на изолированном
+  тестовом профиле из собранного ZIP прошло: helper rc=0, лог `build id ok` →
+  `selftest ok` → `restart ok`, `presets.json` с меткой сохранился,
+  `presets.before-update.json` создан, `build_info.json` обновлён. Установщик
+  собран, но не устанавливался (чтобы не трогать рабочую установку с тем же
+  AppId) — проверка установки остаётся для тестовой машины.
 - Сон/пробуждение: `WM_POWERBROADCAST` (0x6/0x7/0x12) с дебаунсом 2 с
   перечитывает факт фоном: гамма (`gd_resume.gamma_state`), лимит GPU
   (`gd_gpu.read_state`), схема питания CPU (`state_snapshot` + `applied_values`).
@@ -195,6 +213,19 @@
 потом косметика (яркость, тени), потом автоматизация и страховки.
 
 ## Сделано
+
+### 2026-12-22 — единый номер сборки, проверка build id при обновлении
+
+`tools/make_build_info.py` / `gd_buildinfo.py` / `main.py --build-id`: один
+`build_info.json` (версия, UTC, git, dirty) на релизный запуск; spec-ы вшивают
+его в exe, `build_release.ps1` копирует в portable/zip/Setup, сверяет build id
+обоих exe и обходит кириллицу через `subst`. `gd_autoupdate`: `prepare_update`
+читает expected build id из ZIP/релиза, helper проверяет `--build-id` до
+selftest, обновляет и откатывает корневой `build_info.json`. Собрано и
+проверено: EXE/zip/Setup из одного состояния; обновление тестового профиля
+реальным ZIP прошло с сохранением метки настроек и бэкапом; `test_build_info.py`,
+`test_build_update.py`, `test_autoupdate.py`, полный `pytest`, Ruff,
+`lang_check`, `pages_check` — ок. Установщик не устанавливался (рабочий AppId).
 
 ### 2026-12-22 — сон/пробуждение: пересверка факта и отказ от борьбы
 
