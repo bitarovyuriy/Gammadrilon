@@ -2618,6 +2618,21 @@ DIRECT: dict[str, str] = {
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
     "Режим не переключён: {v0}": "Mode not switched: {v0}",
+    # --- сон/пробуждение: пересверка и отказ от борьбы с другой утилитой ---
+    "Gammadrilon: после сна": "Gammadrilon: after sleep",
+    "Проверка после сна": "After-sleep check",
+    "сон": "sleep",
+    "активная схема": "active scheme",
+    "Гамма: после сна значения отличаются от применённых; обнаружена другая программа управления цветом ({v0}). Не перезаписываю автоматически — примените гамму вручную.":
+        "Gamma: values after sleep differ from the applied ones; another color utility is running ({v0}). Not overwriting automatically — reapply gamma manually.",
+    "Гамма: после сна система сбросила значения — сторож вернёт применённые.":
+        "Gamma: the system reset the values after sleep — the watchdog will restore the applied ones.",
+    "Гамма снова изменена после восстановления — похоже, её перехватывает другая программа. Gammadrilon не перезаписывает её повторно; примените гамму вручную, чтобы вернуть настройку.":
+        "Gamma changed again after being restored — another program seems to override it. Gammadrilon will not overwrite it again; reapply gamma manually to restore the setting.",
+    "Лимит GPU: применено {v0:.0f} Вт, после сна фактически {v1:.0f} Вт — значение изменила система или другая программа; повторно не применяю.":
+        "GPU limit: applied {v0:.0f} W, after sleep actually {v1:.0f} W — the system or another utility changed it; not reapplying.",
+    "Питание CPU: после сна фактические значения отличаются от применённых ({v0}) — изменила система или другая программа; повторно не применяю.":
+        "CPU power: values after sleep differ from the applied ones ({v0}) — changed by the system or another utility; not reapplying.",
     # --- история метрик и предупреждения ---
     "ИСТОРИЯ CPU — 5 МИНУТ": "CPU HISTORY — 5 MINUTES",
     "ИСТОРИЯ GPU — 5 МИНУТ": "GPU HISTORY — 5 MINUTES",

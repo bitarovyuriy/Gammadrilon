@@ -233,6 +233,9 @@ SLIDER_HANDLE_SIZE = 22
 GAMMA_WATCH_INTERVAL_MS = 4000
 #: WM_QUERYENDSESSION — Windows спрашивает, можно ли завершать сеанс
 WM_QUERYENDSESSION = 0x0011
+#: WM_POWERBROADCAST и коды пробуждения (критическое, обычное, автоматическое)
+WM_POWERBROADCAST = 0x0218
+PBT_APMRESUMEEVENTS = (0x0006, 0x0007, 0x0012)
 
 # запись конфига откладывается и схлопывается: перетаскивание слайдера иначе
 # писало бы файл на каждый тик (диск + антивирус на каждое переименование).
@@ -1959,10 +1962,14 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
             from ctypes import wintypes
 
             msg = wintypes.MSG.from_address(int(message))
-            if msg.message == 0x007E or (msg.message == 0x0218 and int(msg.wParam) in (7, 18)):
+            if msg.message == WM_POWERBROADCAST:
+                if int(msg.wParam) in PBT_APMRESUMEEVENTS:
+                    self._on_power_resume()
+                return True, 0
+            if msg.message == 0x007E:
                 # Смена Гц тоже вызывает WM_DISPLAYCHANGE. Не закрывать DDC-дескриптор,
                 # по которому только что сняли значения для возврата после игры.
-                if msg.message == 0x007E and (self._hz_busy or getattr(self, "_change_locked", False)):
+                if self._hz_busy or getattr(self, "_change_locked", False):
                     return True, 0
                 self._refresh_ddc()
                 self._start_hz_probe()
@@ -1986,6 +1993,166 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         except Exception:  # noqa: BLE001 — не наше сообщение или окно уже закрыто
             pass
         return super().nativeEvent(event_type, message)
+
+    def _on_power_resume(self) -> None:
+        """Пробуждение Windows: перечитать фактические параметры фоном.
+
+        События пробуждения приходят парой (обычное + автоматическое), поэтому
+        дебаунсим. Ничего не пишем и не «чиним» здесь: сначала читаем факт,
+        потом объясняем расхождение, если его вызвала другая утилита.
+        """
+        if getattr(self, "is_quitting", False):
+            return
+        now = time.monotonic()
+        if now - float(getattr(self, "_resume_last_event", 0.0) or 0.0) < 2.0:
+            return
+        self._resume_last_event = now
+        try:
+            self._refresh_ddc()
+            self._start_hz_probe()
+        except Exception:  # noqa: BLE001 — обновление экрана не должно срывать сверку
+            pass
+        gamma_values = None
+        if (getattr(self, "_gamma_applied_ok", False)
+                and not getattr(self, "_gamma_bypassed", False)
+                and not getattr(self, "_gamma_busy", False)
+                and getattr(self, "_gamma_pending", None) is None
+                and not getattr(self, "_gamma_watch_suspended", False)):
+            gamma_values = getattr(self, "_gamma_applied_values", None)
+        expected = {
+            "gamma": gamma_values,
+            "gpu_plan": None,
+            "cpu_profile": None,
+        }
+        page = getattr(self, "_gpu_page", None)
+        if page is not None:
+            try:
+                expected["gpu_plan"] = page._plan_value()
+            except Exception:  # noqa: BLE001
+                pass
+        power = getattr(self, "_power_page", None)
+        if power is not None:
+            try:
+                expected["cpu_profile"] = power.current_profile()
+            except Exception:  # noqa: BLE001
+                pass
+        controller = getattr(self, "gamma_controller", None)
+
+        def work():
+            import gd_power
+            import gd_resume
+
+            out = {"gamma": "unknown", "gpu_pl": None, "power": None, "gamma_conflict": None}
+            if gamma_values and controller is not None:
+                out["gamma"] = gd_resume.gamma_state(
+                    controller, gamma_values, GAMMA_WATCH_TOLERANCE)
+                if out["gamma"] == "changed":
+                    try:
+                        import gd_conflicts
+
+                        out["gamma_conflict"] = gd_conflicts.gamma_conflict()
+                    except Exception:  # noqa: BLE001
+                        out["gamma_conflict"] = None
+            try:
+                import gd_gpu
+
+                state = gd_gpu.read_state()
+                if isinstance(state, dict):
+                    out["gpu_pl"] = state.get("pl")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                out["power"] = gd_power.state_snapshot()
+            except Exception:  # noqa: BLE001
+                pass
+            return out
+
+        self._resume_pending = True
+        self._resume_worker = gd_bg.submit(
+            work, lambda result: self._resume_checked(expected, result), parent=self)
+
+    def _resume_checked(self, expected: dict, result) -> None:
+        """Сверить прочитанное после сна и объяснить расхождение один раз."""
+        self._resume_pending = False
+        if getattr(self, "is_quitting", False) or not isinstance(result, dict):
+            return
+        import gd_resume
+
+        notes: list[str] = []
+        if result.get("gamma") == "changed":
+            conflict = result.get("gamma_conflict")
+            if conflict:
+                self._gamma_watch_suspended = True
+                notes.append(i18n.t(
+                    "Гамма: после сна значения отличаются от применённых; обнаружена "
+                    "другая программа управления цветом ({v0}). Не перезаписываю "
+                    "автоматически — примените гамму вручную.", v0=conflict))
+            else:
+                notes.append(i18n.t(
+                    "Гамма: после сна система сбросила значения — сторож вернёт применённые."))
+
+        plan = expected.get("gpu_plan")
+        actual = result.get("gpu_pl")
+        if gd_resume.gpu_drift(plan, actual):
+            text = i18n.t(
+                "Лимит GPU: применено {v0:.0f} Вт, после сна фактически {v1:.0f} Вт — "
+                "значение изменила система или другая программа; повторно не применяю.",
+                v0=float(plan), v1=float(actual))
+            notes.append(text)
+            page = getattr(self, "_gpu_page", None)
+            if page is not None:
+                try:
+                    page._drift_reported = plan
+                    page._active_profile = None
+                    page._set_status(text, ok=False)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        power_snapshot = result.get("power")
+        drift = gd_resume.power_drift(power_snapshot, expected.get("cpu_profile"))
+        if drift:
+            labels = {
+                "scheme": i18n.t("активная схема"),
+                "max_state": i18n.t("Макс. состояние"),
+                "boost_mode": "Boost",
+                "epp": "EPP",
+                "cool_policy": i18n.t("Охлаждение"),
+            }
+            details = ", ".join(labels.get(key, key) for key in drift)
+            text = i18n.t(
+                "Питание CPU: после сна фактические значения отличаются от применённых "
+                "({v0}) — изменила система или другая программа; повторно не применяю.",
+                v0=details)
+            notes.append(text)
+            power_page = getattr(self, "_power_page", None)
+            if power_page is not None:
+                try:
+                    power_page._set_bottom_status(text, ok=False)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if not notes:
+            return
+        summary = " ".join(notes)
+        self.set_status(summary, ok=False)
+        try:
+            import gd_journal
+
+            gd_journal.record("resume", i18n.t("Проверка после сна"), None, summary,
+                              source=i18n.t("сон"), reversible=False)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            tray = getattr(self, "tray", None)
+            title = i18n.t("Gammadrilon: после сна")
+            if tray is not None and not self.isVisible() and hasattr(tray, "showMessage"):
+                tray.showMessage(title, summary, QSystemTrayIcon.Information, 10000)
+            else:
+                import gd_toast
+
+                gd_toast.show_toast(summary, "warn")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _restore_tray(self) -> None:
         """Вернуть значок в трей после перезапуска Explorer."""

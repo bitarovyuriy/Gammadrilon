@@ -582,6 +582,8 @@ def state_snapshot() -> dict:
         data["clone_scheme"] = clone
         data["original_scheme"] = state.get("original_scheme")
         data["applied_at"] = state.get("applied_at")
+        data["applied_values"] = (state.get("values")
+                                  if isinstance(state.get("values"), dict) else None)
         orig = state.get("original_scheme")
         try:
             data["original_values"] = read_values(orig) if orig else None

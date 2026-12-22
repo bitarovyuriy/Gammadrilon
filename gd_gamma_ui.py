@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from main import MainWindow
 
 GAMMA_WATCH_TOLERANCE = 2000
+#: повторное расхождение раньше этого окна — уже не «система сбросила»,
+#: а другая программа: один раз вернули, дальше не воюем
+GAMMA_WATCH_CONFLICT_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,8 @@ class GammaControls:
         ok = isinstance(result, dict) and result.get("ok") is True
         self._gamma_applied_ok = ok
         if ok:
+            self._gamma_watch_suspended = False
+            self._gamma_watch_last_mismatch = 0.0
             self._gamma_bypassed = request.values is None
             self._gamma_applied_values = request.values
             remember_gamma(self, request, result)
@@ -765,6 +770,7 @@ class GammaControls:
         """
         if (getattr(self, "_change_locked", False) or getattr(self, "_gamma_bypassed", False)
                 or getattr(self, "_hz_busy", False)
+                or getattr(self, "_gamma_watch_suspended", False)
                 or self.gamma_animation_timer.isActive()
                 or not self._gamma_applied_ok
                 or getattr(self, "_gamma_busy", False) or getattr(self, "_gamma_pending", None)):
@@ -776,18 +782,27 @@ class GammaControls:
         if (abs(b - 1.0) < 0.001 and abs(c - 1.0) < 0.001
                 and abs(g - 1.0) < 0.001 and int(t) == 6500 and shadow <= 0):
             return
+        now = time.monotonic()
+        last = float(getattr(self, "_gamma_watch_last_mismatch", 0.0) or 0.0)
+        repeated = bool(last and now - last < GAMMA_WATCH_CONFLICT_SECONDS)
         self._gamma_busy = True
         controller = self.gamma_controller
 
         def work():
             actual = controller.read_current()
             if actual is None:
-                return {"ok": True, "restored": False}
+                return {"ok": True, "restored": False, "mismatch": False}
             target = controller.build_ramp(b, c, g, t, shadow / 400.0)
             if controller.ramp_max_diff(actual, target) <= GAMMA_WATCH_TOLERANCE:
-                return {"ok": True, "restored": False}
+                return {"ok": True, "restored": False, "mismatch": False}
+            if repeated:
+                # Второй сброс подряд: похоже, значение перехватывает другая
+                # программа. Не перезаписываем её снова — объясним и отступим.
+                return {"ok": True, "restored": False, "mismatch": True,
+                        "conflict": True, "at": now}
             ok = bool(controller.apply(b, c, g, t, shadow / 400.0))
-            return {"ok": ok, "restored": ok}
+            return {"ok": ok, "restored": ok, "mismatch": True,
+                    "conflict": False, "at": now}
 
         gd_bg.submit(work, self._gamma_watched, parent=self)
 
@@ -795,7 +810,22 @@ class GammaControls:
         self._gamma_busy = False
         if not isinstance(result, dict):
             result = {}
-        if result.get("restored"):
+        if result.get("mismatch"):
+            self._gamma_watch_last_mismatch = float(result.get("at") or time.monotonic())
+        if result.get("conflict"):
+            self._gamma_watch_suspended = True
+            text = i18n.t(
+                "Гамма снова изменена после восстановления — похоже, её перехватывает "
+                "другая программа. Gammadrilon не перезаписывает её повторно; "
+                "примените гамму вручную, чтобы вернуть настройку.")
+            self.set_status(text, ok=False)
+            try:
+                import gd_toast
+
+                gd_toast.show_toast(text, "warn")
+            except Exception:  # noqa: BLE001
+                pass
+        elif result.get("restored"):
             self.set_status(i18n.t("Гамма восстановлена после сброса системой."))
         self._gamma_applied_ok = bool(result.get("ok"))
         self._submit_gamma()
