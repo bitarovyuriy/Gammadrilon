@@ -2618,6 +2618,9 @@ DIRECT: dict[str, str] = {
     "Автоматика возобновлена: правила и автопрофили снова активны.":
         "Automation resumed: rules and auto-profiles are active again.",
     "Режим не переключён: {v0}": "Mode not switched: {v0}",
+    # --- номер сборки и обновление ---
+    "Номер сборки в архиве не совпал с ожидаемым: {v0} ≠ {v1}.":
+        "Archive build id does not match the expected one: {v0} ≠ {v1}.",
     # --- сон/пробуждение: пересверка и отказ от борьбы с другой утилитой ---
     "Gammadrilon: после сна": "Gammadrilon: after sleep",
     "Проверка после сна": "After-sleep check",

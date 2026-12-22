@@ -15,12 +15,16 @@ if len(MODULES) < 20 or "gd_power" not in MODULES:
         f"gd_*.py не найдены в {SPEC_DIR}: spec должен лежать в корне проекта"
     )
 MODULES.append("psutil")
+#: единый номер сборки: build_release.ps1 генерирует файл до PyInstaller
+BUILD_DATAS = ([('build/build_info.json', '.')]
+               if (SPEC_DIR / 'build' / 'build_info.json').is_file() else [])
 
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.'), ('vendor/lhm', 'vendor/lhm'), ('assets/controls', 'assets/controls')],
+    datas=[('icon.ico', '.'), ('vendor/lhm', 'vendor/lhm'), ('assets/controls', 'assets/controls'),
+           *BUILD_DATAS],
     hiddenimports=MODULES,
     hookspath=[str(SPEC_DIR / "tools/pyinstaller/hooks")],
     hooksconfig={},

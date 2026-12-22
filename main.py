@@ -5315,7 +5315,41 @@ APP_STYLESHEET = build_app_stylesheet()
 gd_boot.mark("module")
 
 
+def _build_id_cli(argv: list[str]) -> None:
+    """--build-id: назвать номер сборки в stdout или в файл (windowed exe)."""
+    import gd_buildinfo
+
+    text = gd_buildinfo.build_id()
+    report = os.environ.get("GD_BUILD_ID_REPORT", "")
+    for index, arg in enumerate(argv):
+        if arg == "--build-id-file" and index + 1 < len(argv):
+            report = argv[index + 1]
+        elif arg.startswith("--build-id-file="):
+            report = arg.split("=", 1)[1]
+        elif arg.startswith("--build-id="):
+            report = arg.split("=", 1)[1]
+    if report:
+        try:
+            Path(report).write_text(text + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    stdout = sys.stdout
+    try:
+        if stdout is not None:
+            reconfigure = getattr(stdout, "reconfigure", None)
+            if reconfigure is not None and not stdout.isatty():
+                reconfigure(encoding="utf-8")
+            stdout.write(text + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main():
+    if any(arg == "--build-id" or arg.startswith("--build-id=")
+           or arg.startswith("--build-id-file")
+           for arg in sys.argv[1:]):
+        _build_id_cli(sys.argv)
+        sys.exit(0)
     if sys.platform != "win32":
         print("This application works only on Windows.")
         return
@@ -5326,6 +5360,7 @@ def main():
     # (релиз не уходит, пока провалы), и человеку, у которого «не работает»:
     # отчёт печатается в консоль, код возврата — 1 при провале.
     if "--selftest" in sys.argv:
+        import gd_buildinfo
         import gd_diagnose
 
         items = gd_diagnose.checks()
@@ -5333,7 +5368,8 @@ def main():
         report = ""
         try:
             report = gd_diagnose.report_text(items, ascii_only=True)
-            report += f"\n\nпровалов: {failed} из {len(items)}\n"
+            report += f"\n\nbuild: {gd_buildinfo.build_id()}\n"
+            report += f"провалов: {failed} из {len(items)}\n"
         except Exception:  # noqa: BLE001 — отчёт не должен мешать коду возврата
             pass
 

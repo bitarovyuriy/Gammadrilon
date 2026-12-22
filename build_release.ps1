@@ -16,6 +16,17 @@ if ($mainSource -notmatch 'APP_VERSION\s*=\s*"([^"]+)"') {
 $appVersion = $Matches[1]
 Write-Host "Версия: $appVersion" -ForegroundColor Cyan
 
+# Номер сборки считается один раз до обеих сборок: один и тот же build id
+# попадает в onedir exe, onefile exe, zip и установщик. Проверяется после
+# сборки, чтобы «свежий exe» не оказался от прошлого состояния.
+$buildInfoJson = Join-Path $projectRoot "build\build_info.json"
+& $py tools/make_build_info.py $buildInfoJson
+if ($LASTEXITCODE -ne 0) { throw "Не сгенерирован build_info.json" }
+$buildState = Get-Content -LiteralPath $buildInfoJson -Raw -Encoding UTF8 | ConvertFrom-Json
+$buildId = [string]$buildState.build_id
+if ([string]::IsNullOrWhiteSpace($buildId)) { throw "build_info.json без build_id" }
+Write-Host "Номер сборки: $buildId" -ForegroundColor Cyan
+
 # Метаданные exe: без них «Свойства → Подробно» пустые, а SmartScreen и
 # антивирусы смотрят на версию файла как на признак живой сборки.
 & $py tools/make_version_info.py
@@ -47,6 +58,7 @@ $portableDir = Join-Path $projectRoot "dist\Gammadrilon"
 foreach ($extra in @("icon.ico", "README.md", "LICENSE")) {
     Copy-Item (Join-Path $projectRoot $extra) (Join-Path $portableDir $extra) -Force
 }
+Copy-Item -LiteralPath $buildInfoJson -Destination (Join-Path $portableDir "build_info.json") -Force
 
 $zip = Join-Path $projectRoot "dist\Gammadrilon-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
@@ -72,6 +84,49 @@ $onefileExe = $exe
 $portableExe = Join-Path $portableDir "Gammadrilon.exe"
 if (-not (Test-Path $exe)) { throw "Не найден релизный exe: $exe" }
 if (-not (Test-Path $portableExe)) { throw "Не найден портативный exe: $portableExe" }
+
+function Get-ExeBuildId {
+    param([string]$PathToExe, [string]$Title)
+    $report = Join-Path ([System.IO.Path]::GetTempPath()) (
+        "Gammadrilon-buildid-" + [guid]::NewGuid().ToString("N") + ".txt")
+    try {
+        $proc = New-Object System.Diagnostics.Process
+        try {
+            $si = New-Object System.Diagnostics.ProcessStartInfo
+            $si.FileName = $PathToExe
+            $si.Arguments = "--build-id-file `"$report`""
+            $si.UseShellExecute = $false
+            $si.CreateNoWindow = $true
+            $proc.StartInfo = $si
+            $null = $proc.Start()
+            if (-not $proc.WaitForExit(60000)) {
+                try { $proc.Kill() } catch { }
+                throw "exe $Title не ответил номером сборки за 60 с"
+            }
+            if ($proc.ExitCode -ne 0) {
+                throw "exe $Title вернул код $($proc.ExitCode) на --build-id"
+            }
+        } finally {
+            $proc.Dispose()
+        }
+        if (-not (Test-Path -LiteralPath $report)) {
+            throw "exe $Title не записал номер сборки"
+        }
+        $value = (Get-Content -LiteralPath $report -Raw -Encoding UTF8).Trim()
+        if ([string]::IsNullOrWhiteSpace($value)) { throw "exe $Title сообщил пустой номер сборки" }
+        return $value
+    } finally {
+        Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$portableBuildId = Get-ExeBuildId -PathToExe $portableExe -Title "portable"
+$onefileBuildId = Get-ExeBuildId -PathToExe $onefileExe -Title "onefile"
+if ($portableBuildId -ne $buildId -or $onefileBuildId -ne $buildId) {
+    throw ("Номер сборки разошёлся: build_info.json={0}, portable={1}, onefile={2}" -f `
+        $buildId, $portableBuildId, $onefileBuildId)
+}
+Write-Host "Номер сборки подтверждён в exe: $buildId" -ForegroundColor Cyan
 
 $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 $zipMb = [math]::Round((Get-Item $zip).Length / 1MB, 1)

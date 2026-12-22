@@ -309,6 +309,15 @@ def extract_onedir(zip_path, destination: Path) -> Path:
     return root
 
 
+def _read_build_info(path: Path) -> dict | None:
+    """Прочитать build_info.json; битый/пустой — None (старый формат архива)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _check_pe(path: Path) -> None:
     try:
         with open(path, "rb") as fh:
@@ -436,9 +445,21 @@ def prepare_update(info: dict, mode: str | None = None, *,
 
         staging = work / "staging"
         staging.mkdir(parents=True, exist_ok=True)
+        expected_build_id = str(info.get("build_id") or "").strip()
         if mode == "onedir":
             source_dir = extract_onedir(package, staging)
             source_exe = ""
+            # build_info.json лежит в корне портативной папки: номер сборки
+            # нового архива сверяется helper-ом с фактическим exe после замены.
+            staged_info = _read_build_info(source_dir / "build_info.json")
+            if staged_info:
+                staged_id = str(staged_info.get("build_id") or "").strip()
+                if staged_id:
+                    if expected_build_id and expected_build_id != staged_id:
+                        raise UpdateError(i18n.t(
+                            "Номер сборки в архиве не совпал с ожидаемым: {v0} ≠ {v1}.",
+                            v0=staged_id, v1=expected_build_id))
+                    expected_build_id = staged_id
         else:
             _check_pe(package)
             source_dir = ""
@@ -451,6 +472,8 @@ def prepare_update(info: dict, mode: str | None = None, *,
             "ok": True,
             "version": str(info.get("tag") or ""),
             "mode": mode,
+            "expected_build_id": expected_build_id,
+            "expected_version": str(info.get("tag") or ""),
             "target_dir": str(base),
             "source_dir": str(source_dir) if source_dir else "",
             "source_exe": str(source_exe) if source_exe else "",
@@ -737,6 +760,37 @@ if (-not $swapped) {
 $ok = $false
 if ($cfg.restart) {
     try {
+        # Номер сборки: новый exe обязан назвать тот же build id, который
+        # лежал в архиве/ожидался релизом. Подмена/смесь файлов ловится до
+        # selftest и откатывается.
+        $buildReport = Join-Path $workDir "build_id.txt"
+        try { Remove-Item -LiteralPath $buildReport -Force -ErrorAction SilentlyContinue } catch { }
+        $bproc = Start-Process -FilePath $exePath -ArgumentList @("--build-id-file", $buildReport) -Wait -PassThru -WindowStyle Hidden
+        if ($null -ne $bproc -and $null -ne $bproc.ExitCode -and $bproc.ExitCode -ne 0) {
+            throw ("build id query exit {0}" -f $bproc.ExitCode)
+        }
+        $actualBuildId = ""
+        if (Test-Path -LiteralPath $buildReport) {
+            $actualBuildId = (Get-Content -LiteralPath $buildReport -Raw -Encoding UTF8).Trim()
+        }
+        $expectedBuildId = [string]$cfg.expected_build_id
+        $expectedVersion = [string]$cfg.expected_version
+        if ($expectedBuildId -or $expectedVersion) {
+            if (-not $actualBuildId) { throw "new exe did not report build id" }
+            if ($expectedBuildId -and ($actualBuildId -ne $expectedBuildId)) {
+                throw ("build id mismatch: expected {0}, got {1}" -f $expectedBuildId, $actualBuildId)
+            }
+            if ($expectedVersion -and -not $expectedBuildId) {
+                $tag = $expectedVersion.Trim()
+                if (-not (($actualBuildId -eq $tag) -or $actualBuildId.StartsWith($tag + "+"))) {
+                    throw ("build id version mismatch: expected {0}, got {1}" -f $tag, $actualBuildId)
+                }
+            }
+            Write-Log ("build id ok: {0}" -f $actualBuildId)
+        } else {
+            Write-Log "build id check skipped (legacy plan)"
+        }
+
         # Самопроверка нового exe: окно может открыться, а подсистемы — нет
         # (нет плагина Qt, битая _internal). Такой релиз лучше откатить сразу,
         # пока человек не начал работать.
