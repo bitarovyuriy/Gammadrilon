@@ -32,6 +32,7 @@ import os
 import math
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 
@@ -255,33 +256,40 @@ def _apply(pl: float | None, lock_clocks: list | None,
         _set_keep_on_exit(keep_on_exit)
     if pl is None and not lock_clocks:
         return True, i18n.t("нечего применять")
-    if problem := _snapshot_error():
+    problem = _snapshot_error()
+    if problem and not _legacy_noop_snapshot():
         return False, problem
     state = gd_gpu.read_state()
     if state is None:
+        if problem:
+            return False, problem
         return False, i18n.t("nvidia-smi недоступен")
     uuid = state.get("uuid")
     if not gd_gpu.valid_uuid(uuid):
         return False, i18n.t("Не удалось определить видеокарту для изменения.")
-    if _original and _original["uuid"].casefold() != uuid.casefold():
+    legacy_backed_up = bool(problem and _backup_legacy_noop(state))
+    if problem and not legacy_backed_up:
+        return False, problem
+    if _original and not legacy_backed_up and _original["uuid"].casefold() != uuid.casefold():
         return False, i18n.t("Сначала восстановите настройки видеокарты из сохранённого снимка.")
     if pl is not None and not _valid_power(state.get("pl")):
         return False, i18n.t("Драйвер не сообщил исходный лимит мощности. Изменение отменено.")
 
     what = []
     if pl is not None:
-        original = dict(_original or {}, uuid=uuid)
+        original = dict({} if legacy_backed_up else (_original or {}), uuid=uuid)
         if original.get("pl") is None:
             original["pl"] = state["pl"]
-        applied = dict(_applied or {}, pl=pl)
+        applied = dict({} if legacy_backed_up else (_applied or {}), pl=pl)
         ok, out = _apply_with_snapshot(original, applied, lambda: _set_power(uuid, pl))
         if not ok:
             return ok, i18n.t("лимит мощности: {v0}", v0=out)
+        legacy_backed_up = False
         what.append(i18n.t("PL {v0} Вт", v0=int(pl)))
     if lock_clocks:
         lo, hi = lock_clocks
-        original = dict(_original or {"pl": None}, uuid=uuid)
-        applied = dict(_applied or {}, lock_clocks=lock_clocks)
+        original = dict({"pl": None} if legacy_backed_up else (_original or {"pl": None}), uuid=uuid)
+        applied = dict({} if legacy_backed_up else (_applied or {}), lock_clocks=lock_clocks)
         ok, out = _apply_with_snapshot(original, applied, lambda: _run_smi(uuid, ["-lgc", f"{lo},{hi}"]))
         if not ok:
             return ok, i18n.t("частоты: {v0}", v0=out)
@@ -298,6 +306,58 @@ def _snapshot_error() -> str:
                       "Проверьте исходный лимит, переместите файл {v0} в резервную папку "
                       "и перезапустите приложение. Инструкция есть в README.", v0=_state_path())
     return ""
+
+
+def _legacy_noop_snapshot() -> bool:
+    """Старый снимок не содержит зафиксированного изменения лимита или частот."""
+    if _snapshot_problem or not isinstance(_original, dict) or not isinstance(_applied, dict):
+        return False
+    if set(_original) != {"pl", "clocks_locked"} or _original.get("clocks_locked") is not False:
+        return False
+    if set(_applied) != {"pl"}:
+        return False
+    original_pl, applied_pl = _original.get("pl"), _applied.get("pl")
+    return (_valid_power(original_pl) and _valid_power(applied_pl)
+            and math.isclose(original_pl, applied_pl, rel_tol=0, abs_tol=0.001))
+
+
+def _backup_legacy_noop(state: dict) -> bool:
+    """Сохранить копию только неизменённого снимка, совпадающего с текущим GPU."""
+    if not _legacy_noop_snapshot() or not isinstance(state, dict):
+        return False
+    current_pl = state.get("pl")
+    if (not gd_gpu.valid_uuid(state.get("uuid")) or not _valid_power(current_pl)
+            or not math.isclose(current_pl, _original["pl"], rel_tol=0, abs_tol=0.001)):
+        return False
+
+    path = _state_path()
+    backup_path = None
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+        if (not isinstance(data, dict) or set(data) != {"original_pl", "original", "applied"}
+                or data["original"] != _original or data["applied"] != _applied
+                or not _valid_power(data["original_pl"])
+                or not math.isclose(data["original_pl"], _original["pl"], rel_tol=0, abs_tol=0.001)):
+            return False
+        with tempfile.NamedTemporaryFile(mode="wb", prefix=f"{path.stem}.legacy-",
+                                         suffix=".json", dir=path.parent, delete=False) as backup:
+            backup_path = Path(backup.name)
+            backup.write(raw)
+            backup.flush()
+            os.fsync(backup.fileno())
+        if path.read_bytes() != raw:
+            raise OSError("legacy GPU snapshot changed during backup")
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        if backup_path is not None:
+            try:
+                backup_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _log(f"legacy GPU snapshot backup failed: {exc}")  # i18n: skip (лог)
+        return False
+    _log(f"legacy GPU snapshot preserved: {backup_path}")  # i18n: skip (лог)
+    return True
 
 
 def _record_snapshot(original: dict | None, applied: dict | None) -> bool:
@@ -337,7 +397,11 @@ def _restore() -> tuple[bool, str]:
     """Вернуть исходный лимит мощности и снять блокировку частот."""
     global _original, _applied
     if problem := _snapshot_error():
-        return False, problem
+        if not _legacy_noop_snapshot() or not _backup_legacy_noop(gd_gpu.read_state()):
+            return False, problem
+        if not _record_snapshot(None, None):
+            return False, i18n.t("Не удалось сохранить снимок для отката GPU.")
+        return True, i18n.t("исходные значения возвращены")
     if _original is None:
         return True, i18n.t("нечего откатывать")
     uuid = _original["uuid"]

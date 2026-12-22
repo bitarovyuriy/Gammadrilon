@@ -107,6 +107,120 @@ def test_ambiguous_or_corrupt_snapshot_is_left_for_manual_recovery(monkeypatch, 
     assert snapshot.read_text(encoding="utf-8") == contents
 
 
+def _load_legacy_noop(snapshot, *, original_pl=300, applied_pl=300, clocks_locked=False, extra=None):
+    data = {"original_pl": original_pl,
+            "original": {"pl": original_pl, "clocks_locked": clocks_locked},
+            "applied": {"pl": applied_pl}}
+    if extra:
+        data.update(extra)
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
+    original = snapshot.read_bytes()
+    service._load_kept_original()
+    return original
+
+
+def test_unchanged_legacy_snapshot_is_backed_up_before_switching_gpu(monkeypatch, snapshot):
+    legacy = _load_legacy_noop(snapshot)
+    monkeypatch.setattr(service.gd_gpu, "read_state", lambda: {"pl": 300, "uuid": GPU})
+    power = Mock(return_value=(True, ""))
+    monkeypatch.setattr(service, "_set_power", power)
+
+    assert service.handle({"cmd": "apply", "pl": 150})["ok"] is True
+    backups = list(snapshot.parent.glob("gpu.legacy-*.json"))
+    assert len(backups) == 1 and backups[0].read_bytes() == legacy
+    saved = json.loads(snapshot.read_text(encoding="utf-8"))
+    assert saved["original"] == {"pl": 300, "uuid": GPU}
+    assert saved["applied"] == {"pl": 150}
+    assert service.handle({"cmd": "restore"})["ok"] is True
+    assert [call.args for call in power.call_args_list] == [(GPU, 150), (GPU, 300)]
+    assert not snapshot.exists() and backups[0].read_bytes() == legacy
+
+
+def test_restore_of_unchanged_legacy_snapshot_does_not_write_to_gpu(monkeypatch, snapshot):
+    legacy = _load_legacy_noop(snapshot)
+    monkeypatch.setattr(service.gd_gpu, "read_state", lambda: {"pl": 300, "uuid": GPU})
+    power, smi = Mock(), Mock()
+    monkeypatch.setattr(service, "_set_power", power)
+    monkeypatch.setattr(service, "_run_smi", smi)
+
+    assert service.handle({"cmd": "restore"})["ok"] is True
+    backups = list(snapshot.parent.glob("gpu.legacy-*.json"))
+    assert len(backups) == 1 and backups[0].read_bytes() == legacy
+    assert not snapshot.exists()
+    power.assert_not_called()
+    smi.assert_not_called()
+
+
+@pytest.mark.parametrize("original_pl,applied_pl,clocks_locked,current_pl,uuid,extra", [
+    (300, 150, False, 300, GPU, None),
+    (300, 300, True, 300, GPU, None),
+    (300, 300, False, 250, GPU, None),
+    (300, 300, False, 300, None, None),
+    (300, 300, False, 300, GPU, {"applied": {"pl": 300, "lock_clocks": [900, 1200]}}),
+    (300, 300, False, 300, GPU, {"original_pl": 250}),
+    (300, 300, False, 300, GPU, {"unknown": "preserve"}),
+])
+def test_unverified_legacy_snapshot_stays_blocked(monkeypatch, snapshot, original_pl,
+                                                 applied_pl, clocks_locked, current_pl, uuid, extra):
+    legacy = _load_legacy_noop(snapshot, original_pl=original_pl, applied_pl=applied_pl,
+                               clocks_locked=clocks_locked, extra=extra)
+    monkeypatch.setattr(service.gd_gpu, "read_state", lambda: {"pl": current_pl, "uuid": uuid})
+    power = Mock()
+    monkeypatch.setattr(service, "_set_power", power)
+
+    assert service.handle({"cmd": "apply", "pl": 150})["ok"] is False
+    assert snapshot.read_bytes() == legacy
+    assert not list(snapshot.parent.glob("gpu.legacy-*.json"))
+    power.assert_not_called()
+
+
+def test_legacy_snapshot_backup_failure_blocks_device_write(monkeypatch, snapshot):
+    legacy = _load_legacy_noop(snapshot)
+    monkeypatch.setattr(service.gd_gpu, "read_state", lambda: {"pl": 300, "uuid": GPU})
+    monkeypatch.setattr(service.tempfile, "NamedTemporaryFile", Mock(side_effect=PermissionError("denied")))
+    power = Mock()
+    monkeypatch.setattr(service, "_set_power", power)
+
+    assert service.handle({"cmd": "apply", "pl": 150})["ok"] is False
+    assert snapshot.read_bytes() == legacy
+    power.assert_not_called()
+
+
+def test_failed_new_snapshot_preserves_legacy_and_does_not_write_device(monkeypatch, snapshot):
+    legacy = _load_legacy_noop(snapshot)
+    monkeypatch.setattr(service.gd_gpu, "read_state", lambda: {"pl": 300, "uuid": GPU})
+    monkeypatch.setattr(service.gd_state, "write_json_atomic", lambda *args: False)
+    power = Mock()
+    monkeypatch.setattr(service, "_set_power", power)
+
+    assert service.handle({"cmd": "apply", "pl": 150})["ok"] is False
+    assert snapshot.read_bytes() == legacy
+    assert service._original == {"pl": 300, "clocks_locked": False}
+    assert list(snapshot.parent.glob("gpu.legacy-*.json"))[0].read_bytes() == legacy
+    power.assert_not_called()
+
+
+def test_changed_legacy_snapshot_is_not_overwritten(monkeypatch, snapshot):
+    _load_legacy_noop(snapshot)
+    monkeypatch.setattr(service.gd_gpu, "read_state", lambda: {"pl": 300, "uuid": GPU})
+    real_tempfile = service.tempfile.NamedTemporaryFile
+    changed = b'{"external_change": true}'
+
+    def change_after_open(*args, **kwargs):
+        backup = real_tempfile(*args, **kwargs)
+        snapshot.write_bytes(changed)
+        return backup
+
+    monkeypatch.setattr(service.tempfile, "NamedTemporaryFile", change_after_open)
+    power = Mock()
+    monkeypatch.setattr(service, "_set_power", power)
+
+    assert service.handle({"cmd": "apply", "pl": 150})["ok"] is False
+    assert snapshot.read_bytes() == changed
+    assert not list(snapshot.parent.glob("gpu.legacy-*.json"))
+    power.assert_not_called()
+
+
 def test_smi_fallback_uses_same_uuid_and_preserves_fractional_limit(monkeypatch):
     nvml = Mock(return_value=SimpleNamespace(available=lambda: False, shutdown=lambda: None))
     run = Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))
