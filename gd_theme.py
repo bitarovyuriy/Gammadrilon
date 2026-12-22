@@ -430,15 +430,26 @@ QFrame#Card[edit="true"]:hover {
     border-color: @INK@;
 }
 
-/* ручка ширины: полоса у правого края плитки, видна только в правке */
+/* ручка ширины: заметная полоса у правого края плитки, видна только в правке */
 QFrame#TileResize {
-    background: @TRACK@;
-    border: none;
+    background: @INK2@;
+    border: 1px solid @INK2@;
     border-radius: @RADIUS_SMALL@;
 }
 
 QFrame#TileResize:hover {
-    background: @INK2@;
+    background: @INK@;
+    border-color: @INK@;
+}
+
+/* счётчик колонок, пока тянешь ручку ширины */
+QLabel#ResizeBadge {
+    background: @INK@;
+    color: @PAPER@;
+    border: none;
+    border-radius: @RADIUS_SMALL@;
+    padding: 1px 6px;
+    font-size: 10px;
 }
 
 /* место вставки при перетаскивании: вертикальная линия в строке */

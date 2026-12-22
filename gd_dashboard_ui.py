@@ -11,9 +11,11 @@
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from PyQt5.QtCore import QPoint, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -110,11 +112,13 @@ class RowWidget(QWidget):
         self.items: list[list] = [[tile, int(cols)] for tile, cols in items]
         # S/M/L задаёт желаемую высоту. Ручная сетка должна сама оставить место
         # под заголовок, отступы и кнопки с учётом текущего стиля Qt.
+        floor = int(height)
         for tile, _cols in self.items:
             tile.setParent(self)
             tile.show()
-            height = max(height, tile.sizeHint().height())
-        self.setFixedHeight(height)
+            floor = max(floor, tile.sizeHint().height())
+        self._base_height = floor
+        self.setFixedHeight(floor)
 
     def set_widths(self, widths: list[int]) -> None:
         """Обновить ширины колонок без пересборки строки."""
@@ -139,8 +143,23 @@ class RowWidget(QWidget):
         x = 0
         for (tile, _cols), width in zip(self.items, widths):
             width = max(width, 1)
+            self._fit_height(tile, width)
             tile.setGeometry(x, 0, width, self.height())
             x += width + gap
+
+    def _fit_height(self, tile: Tile, width: int) -> None:
+        """Поднять строку, если на этой ширине текст плитки перенёсся.
+
+        `sizeHint` при сборке считает ширину «по умолчанию», а узкое окно ломает
+        строки иначе. `heightForWidth` даёт нужную высоту под фактическую ширину;
+        пол строки (S/M/L и минимум каталога) остаётся нижней границей.
+        """
+        need = self._base_height
+        h = tile.heightForWidth(width) if tile.hasHeightForWidth() else -1
+        if h > 0:
+            need = max(need, int(h))
+        if need != self.height():
+            self.setFixedHeight(need)
 
 
 class ClickableLabel(QPushButton):
@@ -243,7 +262,7 @@ class ResizeHandle(QFrame):
         self.tile = tile
         self.setObjectName("TileResize")
         self.setCursor(Qt.SizeHorCursor)
-        self.setToolTip(i18n.t("home.edit_hint"))
+        self.setToolTip(i18n.t("home.resize_hint"))
         self._start_x: int | None = None
 
     def mousePressEvent(self, event):  # noqa: N802 — имя из Qt
@@ -315,8 +334,11 @@ class Tile(QFrame):
         self.build()
 
         self.handle = ResizeHandle(self)
-        self.handle.setFixedWidth(5)
+        self.handle.setFixedWidth(10)
         self.handle.hide()
+        self.resize_badge = QLabel("", self)
+        self.resize_badge.setObjectName("ResizeBadge")
+        self.resize_badge.hide()
 
     # -- каркас ------------------------------------------------------------
     def build(self) -> None:
@@ -336,13 +358,37 @@ class Tile(QFrame):
         for button in self.findChildren(QPushButton):
             button.setEnabled(not editing)
         self.handle.setVisible(editing)
+        if not editing:
+            self.resize_badge.hide()
         if hasattr(self, "selector"):
             self.selector.combo.setEnabled(not editing)
         self.setCursor(Qt.OpenHandCursor if editing else Qt.ArrowCursor)
 
+    def show_resize_width(self, columns: int | None) -> None:
+        """Показать на плитке число колонок во время перетаскивания ручки."""
+        if columns is None:
+            self.resize_badge.hide()
+            return
+        self.resize_badge.setText(i18n.t("home.width_cols", v0=int(columns)))
+        self.resize_badge.adjustSize()
+        self._place_resize_badge()
+        self.resize_badge.show()
+        self.resize_badge.raise_()
+
+    def _place_resize_badge(self) -> None:
+        if not self.resize_badge.text():
+            return
+        self.resize_badge.move(
+            max(self.width() - self.resize_badge.width() - 18, 8),
+            max(self.height() - self.resize_badge.height() - 16, 8),
+        )
+
     def resizeEvent(self, event):  # noqa: N802 — имя из Qt
         super().resizeEvent(event)
-        self.handle.setGeometry(self.width() - 8, 6, 5, max(self.height() - 12, 10))
+        width = max(self.handle.width(), 10)
+        self.handle.setGeometry(self.width() - width - 2, 6, width,
+                                max(self.height() - 12, 10))
+        self._place_resize_badge()
 
     def mousePressEvent(self, event):  # noqa: N802 — имя из Qt
         if self._editing and event.button() == Qt.LeftButton:
@@ -1221,6 +1267,8 @@ class DashboardWidget(QWidget):
         self._drop_target: tuple[int, int] | None = None
         self._resize_tile: Tile | None = None
         self._resize_start = 0
+        self._resize_before: dict[str, Any] | None = None
+        self._undo_layout: dict[str, Any] | None = None
 
         self._build_frame()
         self.reload()
@@ -1266,10 +1314,15 @@ class DashboardWidget(QWidget):
         self.btn_add = QPushButton(i18n.t("home.add"))
         self.btn_add.setObjectName("PanelTool")
         self.btn_add.clicked.connect(self.open_catalog)
+        self.btn_undo = QPushButton(i18n.t("home.undo"))
+        self.btn_undo.setObjectName("PanelTool")
+        self.btn_undo.setToolTip(i18n.t("home.undo_tip"))
+        self.btn_undo.clicked.connect(self.undo_layout)
         self.btn_reset = QPushButton(i18n.t("home.reset"))
         self.btn_reset.setObjectName("PanelTool")
         self.btn_reset.clicked.connect(self.reset_layout)
         bar.addWidget(self.btn_add)
+        bar.addWidget(self.btn_undo)
         bar.addWidget(self.btn_reset)
         if hasattr(self, "modes"):
             self.modes.tools.addWidget(self.btn_edit)
@@ -1327,6 +1380,14 @@ class DashboardWidget(QWidget):
         power = self._tiles.get("w.power")
         if isinstance(power, PowerTile) and self.isVisible():
             power.refresh_slow()
+        self._update_undo_button()
+
+    def _update_undo_button(self) -> None:
+        button = getattr(self, "btn_undo", None)
+        if button is None:
+            return
+        button.setVisible(self.editing)
+        button.setEnabled(self.editing and self._undo_layout is not None)
 
     def _row_height(self, row: dict) -> int:
         """Высота строки: S/M/L из модели, но не меньше, чем просит плитка.
@@ -1363,6 +1424,8 @@ class DashboardWidget(QWidget):
 
     def retranslate(self):
         self.btn_add.setText(i18n.t("home.add"))
+        self.btn_undo.setText(i18n.t("home.undo"))
+        self.btn_undo.setToolTip(i18n.t("home.undo_tip"))
         self.btn_reset.setText(i18n.t("home.reset"))
         if hasattr(self, "modes"):
             self.modes.retranslate()
@@ -1436,6 +1499,7 @@ class DashboardWidget(QWidget):
         self.btn_edit.setChecked(editing)
         self.btn_edit.setText(i18n.t("home.done") if editing else i18n.t("home.edit"))
         self.btn_add.setVisible(editing)
+        self.btn_undo.setVisible(editing)
         self.btn_reset.setVisible(editing)
         self._refresh_setup_hint()
         self.hint.setVisible(editing or not self._tiles)
@@ -1445,6 +1509,7 @@ class DashboardWidget(QWidget):
             tile.set_edit(editing)
         if not editing:
             self._hide_drop_line()
+        self._update_undo_button()
 
     # -- перетаскивание ----------------------------------------------------
     def drag_move(self, tile: Tile, global_pos: QPoint) -> None:
@@ -1472,6 +1537,7 @@ class DashboardWidget(QWidget):
             position -= 1
         changed = model.move_tile(self.layout_model, tile.tile_id, row_index, position)
         if changed != self.layout_model:
+            self._undo_layout = copy.deepcopy(self.layout_model)
             self.layout_model = changed
             self._persist()
             self.reload()
@@ -1527,6 +1593,8 @@ class DashboardWidget(QWidget):
     def begin_resize(self, tile: Tile) -> None:
         self._resize_tile = tile
         self._resize_start = self._width_of(tile.tile_id)
+        self._resize_before = copy.deepcopy(self.layout_model)
+        tile.show_resize_width(self._resize_start)
 
     def resize_preview(self, tile: Tile, dx_pixels: int) -> None:
         if self._resize_tile is not tile:
@@ -1535,6 +1603,7 @@ class DashboardWidget(QWidget):
         total = max(row_widget.width(), 1)
         columns = int(round(self._resize_start + dx_pixels / total * model.COLUMNS))
         columns = max(1, min(model.COLUMNS, columns))
+        tile.show_resize_width(columns)
         changed = model.set_width(self.layout_model, tile.tile_id, columns)
         if changed != self.layout_model:
             self.layout_model = changed
@@ -1543,7 +1612,13 @@ class DashboardWidget(QWidget):
     def end_resize(self) -> None:
         if self._resize_tile is None:
             return
+        tile = self._resize_tile
+        before = self._resize_before
         self._resize_tile = None
+        self._resize_before = None
+        tile.show_resize_width(None)
+        if before is not None and before != self.layout_model:
+            self._undo_layout = before
         self._persist()
         self.reload()
 
@@ -1557,9 +1632,26 @@ class DashboardWidget(QWidget):
             )
 
     # -- правки раскладки --------------------------------------------------
+    def undo_layout(self) -> None:
+        """Вернуть раскладку до последнего перемещения/изменения (один шаг)."""
+        if not self.editing or self._undo_layout is None:
+            return
+        self.layout_model = copy.deepcopy(self._undo_layout)
+        self._undo_layout = None
+        self._persist()
+        self.reload()
+
+    def keyPressEvent(self, a0):  # noqa: N802 — имя из Qt
+        if self.editing and a0.matches(QKeySequence.Undo):
+            self.undo_layout()
+            a0.accept()
+            return
+        super().keyPressEvent(a0)
+
     def remove_tile(self, tile_id: str) -> None:
         changed = model.remove_tile(self.layout_model, tile_id)
         if changed != self.layout_model:
+            self._undo_layout = copy.deepcopy(self.layout_model)
             self.layout_model = changed
             self._persist()
             self.reload()
@@ -1567,6 +1659,7 @@ class DashboardWidget(QWidget):
     def set_row_height(self, row_index: int, height: str) -> None:
         changed = model.set_row_height(self.layout_model, row_index, height)
         if changed != self.layout_model:
+            self._undo_layout = copy.deepcopy(self.layout_model)
             self.layout_model = changed
             self._persist()
             self.reload()
@@ -1584,6 +1677,7 @@ class DashboardWidget(QWidget):
             elif tile_id not in chosen and tile_id in current:
                 changed = model.remove_tile(changed, tile_id)
         if changed != self.layout_model:
+            self._undo_layout = copy.deepcopy(self.layout_model)
             self.layout_model = changed
             self._persist()
             self.reload()
@@ -1598,12 +1692,19 @@ class DashboardWidget(QWidget):
             confirm_text=i18n.t("home.reset"),
         ):
             return
-        self.layout_model = model.default_layout()
+        default = model.default_layout()
+        if default != self.layout_model:
+            self._undo_layout = copy.deepcopy(self.layout_model)
+        self.layout_model = default
         self._persist()
         self.reload()
 
-    def _persist(self) -> None:
-        model.save_layout(self.layout_model)
+    def _persist(self) -> bool:
+        ok = bool(model.save_layout(self.layout_model))
+        if not ok:
+            self.hint.setText(i18n.t("home.save_failed"))
+            self.hint.setVisible(True)
+        return ok
 
     # -- сведения о раскладке ----------------------------------------------
     def _width_of(self, tile_id: str) -> int:
