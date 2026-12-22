@@ -114,6 +114,8 @@ def _plan(tmp_path: Path, name="app") -> tuple[Path, Path, dict]:
     (internal / "old.dll").write_bytes(b"old")
     marker = '{"settings": {"marker": "keep-me"}}'
     (target / "presets.json").write_text(marker, encoding="utf-8")
+    (target / "build_info.json").write_text(json.dumps({"build_id": "v9.9+old"}),
+                                            encoding="utf-8")
 
     work = tmp_path / f"work-{name}"
     work.mkdir()
@@ -160,6 +162,8 @@ def test_helper_checks_build_id_logs_and_keeps_settings_marker(tmp_path, monkeyp
     assert (target / "presets.json").read_text(encoding="utf-8") == '{"settings": {"marker": "keep-me"}}'
     backup = target / "presets.before-update.json"
     assert backup.read_text(encoding="utf-8") == '{"settings": {"marker": "keep-me"}}'
+    assert json.loads((target / "build_info.json").read_text(encoding="utf-8"))["build_id"] == "v9.9+build.good"
+    assert not (target / "build_info.json.old").exists()
     log = Path(plan["log_path"]).read_text(encoding="utf-8-sig")
     assert "build id ok: v9.9+build.good" in log
     assert "selftest ok" in log and "restart ok" in log
@@ -182,6 +186,8 @@ def test_helper_rolls_back_wrong_build_id_before_selftest(tmp_path, monkeypatch)
     assert (target / "_internal" / "old.dll").read_bytes() == b"old"
     assert not (target / "_internal" / "new.dll").exists()
     assert (target / "presets.json").read_text(encoding="utf-8") == '{"settings": {"marker": "keep-me"}}'
+    assert json.loads((target / "build_info.json").read_text(encoding="utf-8"))["build_id"] == "v9.9+old"
+    assert not (target / "build_info.json.old").exists()
     log = Path(plan["log_path"]).read_text(encoding="utf-8-sig")
     assert "build id mismatch" in log and "rollback done" in log
     assert "selftest ok" not in log
@@ -203,6 +209,8 @@ def test_helper_rolls_back_onedir_broken_internal_after_failed_selftest(tmp_path
     assert (target / "Gammadrilon.exe").read_bytes() == b"MZold"
     assert (target / "_internal" / "old.dll").read_bytes() == b"old"
     assert not (target / "_internal" / "new.dll").exists()
+    assert json.loads((target / "build_info.json").read_text(encoding="utf-8"))["build_id"] == "v9.9+old"
+    assert not (target / "build_info.json.old").exists()
     log = Path(plan["log_path"]).read_text(encoding="utf-8-sig")
     assert "selftest exit 3" in log and "rollback done" in log
     assert "restart ok" not in log

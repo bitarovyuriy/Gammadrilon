@@ -658,6 +658,11 @@ $presetsBackup = [string]$cfg.settings_backup
 $sourceDir = [string]$cfg.source_dir
 $sourceExe = [string]$cfg.source_exe
 $workDir = [string]$cfg.work_dir
+$srcBuildInfo = if ($sourceDir) { Join-Path $sourceDir "build_info.json" } else { "" }
+$targetBuildInfo = Join-Path $target "build_info.json"
+$backupBuildInfo = $targetBuildInfo + ".old"
+$buildInfoBackedUp = $false
+$buildInfoCopyStarted = $false
 
 Write-Log ("start mode={0} target={1}" -f $cfg.mode, $target)
 
@@ -719,6 +724,7 @@ try {
 
         Remove-Any $backupInternal
         Remove-Any $backupExe
+        Remove-Any $backupBuildInfo
         if (Test-Path -LiteralPath $internal) {
             Move-WithRetry $internal $backupInternal
             $internalBackedUp = $true
@@ -731,6 +737,14 @@ try {
         Copy-WithRetry $srcInternal $internal -Directory
         $exeCopyStarted = $true
         Copy-WithRetry $srcExe $exePath
+        if (Test-Path -LiteralPath $srcBuildInfo) {
+            if (Test-Path -LiteralPath $targetBuildInfo) {
+                Move-WithRetry $targetBuildInfo $backupBuildInfo
+                $buildInfoBackedUp = $true
+            }
+            $buildInfoCopyStarted = $true
+            Copy-WithRetry $srcBuildInfo $targetBuildInfo
+        }
     } elseif ($cfg.mode -eq "onefile") {
         if (-not (Test-Path -LiteralPath $sourceExe)) { throw "new exe missing in staging" }
         Remove-Any $backupExe
@@ -753,7 +767,10 @@ if (-not $swapped) {
     Write-Log "rollback before swap"
     $restoredInternal = Restore-Item $internal $backupInternal $internalBackedUp $internalCopyStarted
     $restoredExe = Restore-Item $exePath $backupExe $exeBackedUp $exeCopyStarted
-    if ($restoredInternal -and $restoredExe) { Write-Log "rollback done" }
+    $restoredBuildInfo = if ($buildInfoBackedUp -or $buildInfoCopyStarted) {
+        Restore-Item $targetBuildInfo $backupBuildInfo $buildInfoBackedUp $buildInfoCopyStarted
+    } else { $true }
+    if ($restoredInternal -and $restoredExe -and $restoredBuildInfo) { Write-Log "rollback done" }
     exit 2
 }
 
@@ -819,6 +836,7 @@ if ($ok) {
     if ($cfg.restart) {
         if ($internalBackedUp) { try { Remove-Any $backupInternal } catch { } }
         if ($exeBackedUp) { try { Remove-Any $backupExe } catch { } }
+        if ($buildInfoBackedUp) { try { Remove-Any $backupBuildInfo } catch { } }
         try { Remove-Any $workDir } catch { }
     }
     exit 0
@@ -828,7 +846,10 @@ if ($ok) {
 Write-Log "rollback after failed restart"
 $restoredInternal = Restore-Item $internal $backupInternal $internalBackedUp $internalCopyStarted
 $restoredExe = Restore-Item $exePath $backupExe $exeBackedUp $exeCopyStarted
-if ($restoredInternal -and $restoredExe) {
+$restoredBuildInfo = if ($buildInfoBackedUp -or $buildInfoCopyStarted) {
+    Restore-Item $targetBuildInfo $backupBuildInfo $buildInfoBackedUp $buildInfoCopyStarted
+} else { $true }
+if ($restoredInternal -and $restoredExe -and $restoredBuildInfo) {
     Write-Log "rollback done"
     if ($exeBackedUp) {
         try {
