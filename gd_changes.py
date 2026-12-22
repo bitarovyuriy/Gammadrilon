@@ -37,10 +37,72 @@ class Result:
     after: dict = field(default_factory=dict)
     skipped: dict = field(default_factory=dict)
     conflicts: set = field(default_factory=set)
+    failed: dict = field(default_factory=dict)
 
     def fail(self, key, reason):
         self.ok = False
+        self.failed[str(key)] = str(reason)
         self.note = "; ".join(filter(None, (self.note, f"{key.upper()}: {reason}")))
+
+
+def target_label(key) -> str:
+    """Короткое имя устройства/параметра для итога режима."""
+    return {
+        "gamma": i18n.t("Гамма"),
+        "gpu": "GPU",
+        "cpu": "CPU",
+        "ddc": "DDC",
+        "hz": i18n.t("Частота экрана"),
+    }.get(str(key), str(key).upper())
+
+
+def _reason_text(key: str, error) -> str:
+    text = str(error or "").strip()
+    if key == "gpu" and text:
+        try:
+            import gd_gpu_reason
+
+            info = gd_gpu_reason.describe(text)
+            if info.get("category") != gd_gpu_reason.UNKNOWN:
+                return str(info.get("reason") or text)
+        except Exception:  # noqa: BLE001 — причина не должна ломать итог
+            pass
+    if len(text) > 160:
+        text = text[:157].rstrip() + "…"
+    return text or i18n.t("причина неизвестна")
+
+
+def outcome(result: Result, title: str, preview: bool = False) -> str:
+    """Итог режима: что применено, что нет и почему (для UI и журнала).
+
+    В предпросмотре применённое — временное и не называется итоговым успехом.
+    """
+    after = result.after if isinstance(result.after, dict) else {}
+    applied = [key for key in list(ORDER) + sorted(set(after) - set(ORDER)) if key in after]
+    failed = dict(getattr(result, "failed", {}) or {})
+    skipped = dict(getattr(result, "skipped", {}) or {})
+    keys = list(ORDER) + sorted((set(failed) | set(skipped)) - set(ORDER))
+    missing = []
+    for key in keys:
+        if key in failed:
+            reason = failed[key]
+        elif key in skipped:
+            reason = skipped[key]
+        else:
+            continue
+        missing.append(f"{target_label(key)} — {_reason_text(str(key), reason)}")
+    parts: list[str] = []
+    if applied:
+        labels = ", ".join(target_label(key) for key in applied)
+        parts.append(i18n.t("временно применено: {v0}", v0=labels) if preview else
+                     i18n.t("применено: {v0}", v0=labels))
+    elif result.ok and not missing:
+        parts.append(i18n.t("ничего не применено"))
+    if missing:
+        parts.append(i18n.t("не применено: {v0}", v0="; ".join(missing)))
+    if not parts:
+        parts.append(result.note or i18n.t("ничего не применено"))
+    return f"{title}: " + "; ".join(parts)
 
 
 def describe(key, value):

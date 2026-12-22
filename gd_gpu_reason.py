@@ -33,6 +33,8 @@ _SNAPSHOT_MARKERS = (
 _RIGHTS_MARKERS = (
     "нужны права администратора",
     "хелпер не запустился",
+    "компаньон не запущен",
+    "companion is not running",
     "administrator rights",
     "helper did not start",
     "uac",

@@ -27,7 +27,37 @@ class Ports:
         return value
 
 
-def test_preflight_checks_all_requested_targets_before_writing():
+def test_outcome_lists_applied_skipped_and_failed_with_gpu_reason():
+    import gd_changes as changes
+    import gd_gpu_reason
+
+    result = changes.Result()
+    result.after = {"cpu": "eco", "gamma": object()}
+    result.skipped = {"gpu": "компаньон не запущен"}
+    text = changes.outcome(result, "Монтаж")
+    assert text == "Монтаж: применено: CPU, Гамма; не применено: GPU — нужны права администратора"
+
+    failed = changes.Result()
+    failed.after = {"cpu": "eco"}
+    failed.fail("gpu", "nvidia-smi не найден")
+    assert failed.failed["gpu"] == "nvidia-smi не найден"
+    assert changes.outcome(failed, "Игра") == (
+        "Игра: применено: CPU; не применено: GPU — ошибка драйвера NVIDIA")
+
+    raw = changes.Result()
+    raw.ok = True
+    raw.skipped = {"gpu": "Нет данных для безопасного возврата."}
+    outcome = changes.outcome(raw, "Ночь")
+    assert "GPU — Нет данных для безопасного возврата." in outcome
+    assert gd_gpu_reason.classify("компаньон не запущен") == gd_gpu_reason.RIGHTS
+
+    full = changes.Result()
+    full.after = {"cpu": 1, "gpu": 2, "ddc": 3, "hz": 4, "gamma": 5}
+    assert changes.outcome(full, "Игра") == (
+        "Игра: применено: CPU, GPU, DDC, Частота экрана, Гамма")
+
+
+def test_missing_preflight_checks_all_requested_targets_before_writing():
     import gd_changes as changes
     port = Ports()
     assert not changes.change(port, {"gpu": "quiet", "hz": "invalid"}).ok

@@ -86,6 +86,45 @@ def test_confirmation_after_deadline_also_rolls_back(rig):
     assert rig.state == rig.original and rig.s.uid == "normal"
 
 
+def test_preview_summary_is_temporary_and_not_a_success_before_confirm(rig):
+    x = rig
+    assert x.s.mode("night", preview=True)
+    x.drain()
+
+    note = x.s.notify.call_args.args[0]
+    assert note.startswith("Ночь: временно применено:")
+    assert "Оставить" in note
+    assert x.s.notify.call_args.kwargs["ok"] is False
+    assert not x.host._save_config.called and not gd_journal.recent()
+
+
+def test_mode_commit_notifies_summary_with_applied_and_missing_reason(rig):
+    import gd_changes as changes
+    import gd_session_ui as ui
+
+    x = rig
+    result = changes.Result()
+    result.before = {"cpu": "normal", "gpu": "default", "gamma": "old"}
+    result.after = {"cpu": "eco", "gamma": "new"}
+    result.skipped = {"gpu": "компаньон не запущен"}
+    trial = ui.Trial(ui.Layer("game", {"cpu": "normal"}, {"cpu": "eco"}, ""),
+                     result, "Игра", "Главный экран", 0)
+
+    x.s._commit(trial)
+
+    note = x.s.notify.call_args.args[0]
+    assert note == "Игра: применено: CPU, Гамма; не применено: GPU — нужны права администратора"
+    assert x.s.notify.call_args.kwargs["ok"] is False
+
+    failed = changes.Result()
+    failed.after = {"cpu": "eco"}
+    failed.fail("gpu", "nvidia-smi не найден")
+    x.s._problem(failed, "Игра")
+    assert x.s.notify.call_args.args[0] == (
+        "Игра: применено: CPU; не применено: GPU — ошибка драйвера NVIDIA")
+    assert x.s.notify.call_args.kwargs == {}
+
+
 def test_manual_mode_survives_app_and_normal_restores_manual_screen(rig):
     x = rig
     assert x.s.mode("night", preview=True)

@@ -88,6 +88,14 @@ def test_binding_builtin_does_not_duplicate_modes_or_steal_another_binding():
     assert h.save_settings.call_count == 1
 
 
+def test_mode_panel_shows_summary_note_not_old_template():
+    h, panel = make_panel()
+    note = "Монтаж: применено: CPU, Гамма; не применено: GPU — нужны права администратора"
+    h.changes = NS(mode=Mock(return_value=True), uid="normal", note=note, preview=None)
+    panel.refresh()
+    assert panel.note.text() == note
+
+
 def test_filled_editor_keeps_visible_field_names_and_translation():
     host, panel = make_panel()
     panel.edit.click()

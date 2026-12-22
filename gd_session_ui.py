@@ -181,10 +181,11 @@ class Session:
             return False
         return True
 
-    def _problem(self, result):
+    def _problem(self, result, title=None):
         if "gamma" in result.conflicts:
             self.host._gamma_applied_ok = False  # сторож не должен перезаписать чужую LUT
-        self.notify(result.note or i18n.t("Не подтверждено"), False)
+        note = changes.outcome(result, title) if title else (result.note or i18n.t("Не подтверждено"))
+        self.notify(note, False)
 
     def record(self, kind, before, after, target, source, *, reversible=True, owned=False, why=""):
         if not owned:
@@ -299,7 +300,7 @@ class Session:
         def done(result):
             self.sync(result.after)
             if not result.ok:
-                self._problem(result)
+                self._problem(result, title)
                 if result.after:
                     self._retain(result, previous)
                 return
@@ -307,16 +308,16 @@ class Session:
             base = {key: previous.before.get(key, result.before[key]) for key in keys}
             active = Layer(uid, base, {key: result.after[key] for key in keys}, exe)
             trial = Trial(active, result, title, source, monotonic() + PREVIEW_SECONDS)
+            summary = changes.outcome(result, title, preview=preview)
+            hint = i18n.t("Чтобы сохранить изменения до выхода, нажмите «Оставить».")
             if preview:
                 self.preview = trial
                 self.timer.start()
-                skipped = ", ".join(k.upper() for k in result.skipped)
-                self.notify(i18n.t("Пропущено: {v0}", v0=skipped) if skipped else
-                            i18n.t("Чтобы сохранить изменения до выхода, нажмите «Оставить»."))
+                self.notify(summary + " · " + hint, ok=False)
                 if self._pending_exit:
                     self.cancel()
             else:
-                self._commit(trial)
+                self._commit(trial, summary)
 
         return self._run(lambda: changes.change(port, requests, optional=optional, expected=previous.after), done)
 
@@ -326,22 +327,19 @@ class Session:
             layer.before.setdefault(key, result.before[key])
             layer.after[key] = value
 
-    def _commit(self, trial):
+    def _commit(self, trial, summary: str | None = None):
         layer, result = trial.layer, trial.result
         previous = self.manual
         if layer.exe:
             self.auto = layer
         else:
             self.manual = layer
-        skipped = ", ".join(k.upper() for k in result.skipped)
-        note = i18n.t("Режим: {v0}", v0=trial.title)
-        if skipped:
-            note += " · " + i18n.t("Пропущено: {v0}", v0=skipped)
+        note = summary or changes.outcome(result, trial.title)
         entry = self.record("mode", result.before, result.after, trial.title, trial.source,
                             owned=True, reversible=not layer.exe, why=note)
         if not layer.exe:
             self._previous_mode = entry["id"], previous
-        self.notify(note)
+        self.notify(note, ok=not result.skipped)
 
     def _release(self, layer, *, after=None):
         port = self.ports(background=bool(layer.exe))
