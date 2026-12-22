@@ -24,6 +24,7 @@ class Layer:
     before: dict = field(default_factory=dict)
     after: dict = field(default_factory=dict)
     exe: str = ""
+    source: str = ""   # кто включил режим: «Автопрофиль: cs2.exe», «Главный экран»…
 
     def forget(self, keys):
         for key in keys:
@@ -31,6 +32,7 @@ class Layer:
             self.after.pop(key, None)
         if not self.before:
             self.uid = "normal"
+            self.source = ""
 
 
 @dataclass
@@ -64,6 +66,13 @@ class Session:
     @property
     def uid(self):
         return self.auto.uid if self.auto.exe else self.manual.uid
+
+    def active_source(self) -> str:
+        """Кто включил текущий (или предпросматриваемый) режим."""
+        if self.preview:
+            return self.preview.source
+        layer = self.auto if self.auto.exe else self.manual
+        return layer.source
 
     @property
     def seconds(self):
@@ -213,6 +222,7 @@ class Session:
             if result.ok:
                 message = i18n.t("«{v0}»: пресет гаммы «{v1}» включён", v0=name, v1=preset["name"])
                 self.record("color", result.before, result.after, preset["name"], source)
+                self.notify(message + " · " + i18n.t("включил: {v0}", v0=source))
             else:
                 message = i18n.t("«{v0}»: ошибка — {v1}", v0=name, v1=result.note)
                 h._report_failure(i18n.t("Правило «{v0}»: действие не выполнено.", v0=name), message)
@@ -306,14 +316,14 @@ class Session:
                 return
             keys = result.after.keys() & targets.keys()
             base = {key: previous.before.get(key, result.before[key]) for key in keys}
-            active = Layer(uid, base, {key: result.after[key] for key in keys}, exe)
+            active = Layer(uid, base, {key: result.after[key] for key in keys}, exe, source)
             trial = Trial(active, result, title, source, monotonic() + PREVIEW_SECONDS)
             summary = changes.outcome(result, title, preview=preview)
             hint = i18n.t("Чтобы сохранить изменения до выхода, нажмите «Оставить».")
             if preview:
                 self.preview = trial
                 self.timer.start()
-                self.notify(summary + " · " + hint, ok=False)
+                self.notify(self._with_source(summary, source) + " · " + hint, ok=False)
                 if self._pending_exit:
                     self.cancel()
             else:
@@ -327,6 +337,12 @@ class Session:
             layer.before.setdefault(key, result.before[key])
             layer.after[key] = value
 
+    @staticmethod
+    def _with_source(note: str, source: str) -> str:
+        if not source:
+            return note
+        return f"{note} · {i18n.t('включил: {v0}', v0=source)}"
+
     def _commit(self, trial, summary: str | None = None):
         layer, result = trial.layer, trial.result
         previous = self.manual
@@ -334,7 +350,7 @@ class Session:
             self.auto = layer
         else:
             self.manual = layer
-        note = summary or changes.outcome(result, trial.title)
+        note = self._with_source(summary or changes.outcome(result, trial.title), trial.source)
         entry = self.record("mode", result.before, result.after, trial.title, trial.source,
                             owned=True, reversible=not layer.exe, why=note)
         if not layer.exe:
@@ -351,6 +367,7 @@ class Session:
             layer.forget(result.after.keys() | result.conflicts)
             if not layer.before:
                 layer.exe = ""
+                layer.source = ""
             note = i18n.t("Исходные значения возвращены.") if result.ok else result.note
             self.record("restore", result.before, result.after, i18n.t("Вернуть как было"), source,
                         reversible=False, owned=True, why=note)
@@ -364,6 +381,7 @@ class Session:
 
         if not layer.before:
             layer.exe = ""
+            layer.source = ""
             if after is not None:
                 after()
             return True

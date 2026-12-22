@@ -210,7 +210,42 @@ class ExtraPanel(QWidget):
         c5.addWidget(self.lbl_quiet)
         lay.addWidget(card5)
 
+        # --- пауза автоматики -------------------------------------------------
+        card6, c6 = make_card(i18n.t("ПАУЗА АВТОМАТИКИ"))
+        r6 = QHBoxLayout()
+        r6.setSpacing(th.SPACE_S)
+        self._pause_buttons = []
+        for minutes in (15, 30, 60):
+            button = QPushButton(i18n.t("{v0} мин", v0=minutes))
+            button.setObjectName("Segment")
+            button.clicked.connect(lambda checked=False, m=minutes: self._pause_automation(m))
+            r6.addWidget(button)
+            self._pause_buttons.append(button)
+        self.btn_pause_resume = QPushButton(i18n.t("Возобновить"))
+        self.btn_pause_resume.setObjectName("Segment")
+        self.btn_pause_resume.clicked.connect(self._resume_automation)
+        r6.addWidget(self.btn_pause_resume)
+        r6.addStretch(1)
+        c6.addLayout(r6)
+        self.lbl_pause = QLabel("")
+        self.lbl_pause.setObjectName("Hint")
+        self.lbl_pause.setWordWrap(True)
+        c6.addWidget(self.lbl_pause)
+        lay.addWidget(card6)
+        self._pause_timer = QTimer(self)
+        self._pause_timer.setInterval(1000)
+        self._pause_timer.timeout.connect(self._refresh_pause)
+
         self.refresh()
+
+    def showEvent(self, a0):  # noqa: N802 - Qt API
+        super().showEvent(a0)
+        self._refresh_pause()
+        self._pause_timer.start()
+
+    def hideEvent(self, a0):  # noqa: N802 - Qt API
+        self._pause_timer.stop()
+        super().hideEvent(a0)
 
     # -- данные --------------------------------------------------------------
     def refresh(self):
@@ -235,6 +270,60 @@ class ExtraPanel(QWidget):
             (i18n.t("Сейчас окно «тихого часа» — применены ЭКО и минимум яркости.") if q.get("applied")
              else i18n.t("Сейчас окно «тихого часа» активно.") if active
              else i18n.t("Вне окна «тихого часа».")))
+        self._refresh_pause()
+
+    # -- пауза автоматики -----------------------------------------------------
+    def _refresh_pause(self):
+        host = self.host
+        remaining_fn = getattr(host, "automation_pause_remaining", None)
+        if not callable(remaining_fn):
+            self.lbl_pause.setText(i18n.t("Пауза доступна из главного окна."))
+            for button in self._pause_buttons:
+                button.setEnabled(False)
+            self.btn_pause_resume.setEnabled(False)
+            return
+        try:
+            remaining = max(0, int(remaining_fn() or 0))
+        except Exception:  # noqa: BLE001 — подпись не должна ронять панель
+            remaining = 0
+        for button in self._pause_buttons:
+            button.setEnabled(True)
+        if remaining <= 0:
+            self.lbl_pause.setText(i18n.t(
+                "Автоматика работает: правила и автопрофили активны."))
+            self.btn_pause_resume.setEnabled(False)
+            return
+        minutes, seconds = divmod(remaining, 60)
+        self.lbl_pause.setText(i18n.t(
+            "Автоматика на паузе: осталось {v0} мин {v1} с. Правила и автопрофили "
+            "не переключают параметры.", v0=minutes, v1=f"{seconds:02d}"))
+        self.btn_pause_resume.setEnabled(True)
+
+    def _pause_automation(self, minutes: int):
+        fn = getattr(self.host, "pause_automation", None)
+        if not callable(fn):
+            self._refresh_pause()
+            return
+        try:
+            fn(minutes)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(self.lbl_pause,
+                             i18n.t("Не удалось поставить паузу: {v0}", v0=exc), ok=False)
+            return
+        self._refresh_pause()
+
+    def _resume_automation(self):
+        fn = getattr(self.host, "resume_automation", None)
+        if not callable(fn):
+            self._refresh_pause()
+            return
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(self.lbl_pause,
+                             i18n.t("Не удалось возобновить автоматику: {v0}", v0=exc), ok=False)
+            return
+        self._refresh_pause()
 
     def _set_status(self, label, text, ok=True):
         label.setStyleSheet(f"color: {th.MUTED if ok else th.WARN};")

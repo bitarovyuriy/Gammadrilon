@@ -93,6 +93,7 @@ def test_preview_summary_is_temporary_and_not_a_success_before_confirm(rig):
 
     note = x.s.notify.call_args.args[0]
     assert note.startswith("Ночь: временно применено:")
+    assert "включил: Главный экран" in note
     assert "Оставить" in note
     assert x.s.notify.call_args.kwargs["ok"] is False
     assert not x.host._save_config.called and not gd_journal.recent()
@@ -113,7 +114,8 @@ def test_mode_commit_notifies_summary_with_applied_and_missing_reason(rig):
     x.s._commit(trial)
 
     note = x.s.notify.call_args.args[0]
-    assert note == "Игра: применено: CPU, Гамма; не применено: GPU — нужны права администратора"
+    assert note == ("Игра: применено: CPU, Гамма; не применено: GPU — нужны права "
+                    "администратора · включил: Главный экран")
     assert x.s.notify.call_args.kwargs["ok"] is False
 
     failed = changes.Result()
@@ -123,6 +125,31 @@ def test_mode_commit_notifies_summary_with_applied_and_missing_reason(rig):
     assert x.s.notify.call_args.args[0] == (
         "Игра: применено: CPU; не применено: GPU — ошибка драйвера NVIDIA")
     assert x.s.notify.call_args.kwargs == {}
+
+
+def _notes(session):
+    return [call.args[0] for call in session.notify.call_args_list
+            if call.args and isinstance(call.args[0], str)]
+
+
+def test_active_mode_shows_who_enabled_it_and_clears_on_normal(rig):
+    x = rig
+    assert x.s.mode("night")
+    x.drain()
+    assert x.s.active_source() == "Главный экран"
+    assert any("включил: Главный экран" in note for note in _notes(x.s))
+
+    assert x.s.mode("normal")
+    x.drain()
+    assert x.s.active_source() == ""
+
+
+def test_auto_mode_shows_application_source(rig):
+    x = rig
+    assert x.s.focus("sample.exe")
+    x.drain()
+    assert x.s.active_source() == "Автопрофиль: sample.exe"
+    assert any("включил: Автопрофиль: sample.exe" in note for note in _notes(x.s))
 
 
 def test_manual_mode_survives_app_and_normal_restores_manual_screen(rig):

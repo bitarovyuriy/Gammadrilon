@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import main  # noqa: E402
+import gd_i18n as i18n  # noqa: E402
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
 _APP = None
@@ -94,6 +95,19 @@ def test_mode_panel_shows_summary_note_not_old_template():
     h.changes = NS(mode=Mock(return_value=True), uid="normal", note=note, preview=None)
     panel.refresh()
     assert panel.note.text() == note
+
+
+def test_mode_panel_shows_who_enabled_the_mode():
+    h, panel = make_panel()
+    h.changes = NS(mode=Mock(return_value=True), uid="game", note="", preview=None,
+                   active_source=lambda: "Автопрофиль: cs2.exe")
+    panel.refresh()
+    assert panel.source.text() == i18n.t("Включил: {v0}", v0="Автопрофиль: cs2.exe")
+
+    h.changes = NS(mode=Mock(return_value=True), uid="normal", note="", preview=None,
+                   active_source=lambda: "")
+    panel.refresh()
+    assert panel.source.text() == ""
 
 
 def test_filled_editor_keeps_visible_field_names_and_translation():

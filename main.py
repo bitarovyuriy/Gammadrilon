@@ -513,6 +513,8 @@ DEFAULT_CONFIG: dict = {
         "mode_apps": [],
         # автопрофили выключены целиком, пока пользователь не добавит правило
         "auto_profiles_on": True,
+        # временная пауза правил и автопрофилей (unix-время окончания; 0 — идёт)
+        "automation_paused_until": 0,
         # автолимит GPU: план (последнее подтверждённое значение) и галочка
         # «применять при запуске» (приложение вернёт план после перезагрузки)
         "gpu_auto_pl": None,
@@ -3411,6 +3413,37 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
         self.tray.refresh(cpu_profile, gpu_profile, tip)
 
     # -- движок правил (ТЗ 5.4) --------------------------------------------
+    def automation_pause_remaining(self) -> int:
+        import gd_pause
+
+        return gd_pause.remaining(self.config)
+
+    def pause_automation(self, minutes: int) -> int:
+        """Приостановить правила и автопрофили на время, не меняя параметры."""
+        import gd_pause
+
+        gd_pause.start(self.config, minutes)
+        self._save_config(now=True)
+        remaining = gd_pause.remaining(self.config)
+        self.set_status(i18n.t(
+            "Автоматика на паузе: {v0} мин. Правила и автопрофили не переключают параметры.",
+            v0=max(1, int(round(remaining / 60)))))
+        return remaining
+
+    def resume_automation(self) -> None:
+        import gd_pause
+        import gd_rules
+
+        gd_pause.resume(self.config)
+        self._save_config(now=True)
+        engine = getattr(self, "_rule_engine", None)
+        if engine is not None:
+            engine.prime(watch_processes="procs" in gd_rules.env_need(gd_rules.load_rules()))
+        self.set_status(i18n.t("Автоматика возобновлена: правила и автопрофили снова активны."))
+        tick = getattr(self, "_auto_profile_tick", None)
+        if callable(tick) and not getattr(self, "is_quitting", False):
+            QTimer.singleShot(0, tick)
+
     def start_rules(self):
         import gd_bg
         import gd_rules
@@ -3453,11 +3486,19 @@ class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
 
     def _rules_tick(self):
         """Проверить правила и применить сработавшие."""
+        import gd_pause
         import gd_rules
 
         if getattr(self, "_reset_running", False) or getattr(self, "_change_locked", False):
             return
         rules = gd_rules.load_rules()
+        if gd_pause.paused(self.config):
+            # Пауза — не «догнать» пропущенные события: двигаем базу правил,
+            # чтобы запуски и расписания за время паузы не сработали задним числом.
+            engine = getattr(self, "_rule_engine", None)
+            if engine is not None:
+                engine.prime(watch_processes="procs" in gd_rules.env_need(rules))
+            return
         fired = self._rule_engine.evaluate(rules)
         if not fired:
             return

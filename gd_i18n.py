@@ -2591,6 +2591,22 @@ DIRECT: dict[str, str] = {
     "не применено: {v0}": "not applied: {v0}",
     "временно применено: {v0}": "temporarily applied: {v0}",
     "ничего не применено": "nothing applied",
+    # --- пауза автоматики и источник режима ---
+    "ПАУЗА АВТОМАТИКИ": "AUTOMATION PAUSE",
+    "Возобновить": "Resume",
+    "Пауза доступна из главного окна.": "Pause is available from the main window.",
+    "Автоматика работает: правила и автопрофили активны.":
+        "Automation is running: rules and auto-profiles are active.",
+    "Автоматика на паузе: осталось {v0} мин {v1} с. Правила и автопрофили не переключают параметры.":
+        "Automation is paused: {v0} min {v1} s left. Rules and auto-profiles do not switch settings.",
+    "Не удалось поставить паузу: {v0}": "Could not pause automation: {v0}",
+    "Не удалось возобновить автоматику: {v0}": "Could not resume automation: {v0}",
+    "Автоматика на паузе: {v0} мин. Правила и автопрофили не переключают параметры.":
+        "Automation paused for {v0} min. Rules and auto-profiles do not switch settings.",
+    "Автоматика возобновлена: правила и автопрофили снова активны.":
+        "Automation resumed: rules and auto-profiles are active again.",
+    "включил: {v0}": "enabled by: {v0}",
+    "Включил: {v0}": "Enabled by: {v0}",
     # --- предпросмотр архива диагностики ---
     "Состав архива": "Archive contents",
     "Перед сохранением проверьте состав. Имя пользователя, пути профиля, адреса, почта и содержимое журналов обезличиваются.":

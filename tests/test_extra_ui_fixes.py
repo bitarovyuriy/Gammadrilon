@@ -46,6 +46,35 @@ def _quiet_tick_window():
               _quiet_apply=Mock(), _quiet_release=Mock())
 
 
+def test_pause_controls_call_host_and_show_remaining(monkeypatch, tmp_path):
+    state = {"remaining": 125}
+    host = NS(
+        automation_pause_remaining=lambda: state["remaining"],
+        pause_automation=lambda minutes: state.update(remaining=int(minutes) * 60),
+        resume_automation=lambda: state.update(remaining=0),
+    )
+    panel = make_panel(monkeypatch, tmp_path, host=host)
+
+    assert "осталось 2 мин 05 с" in panel.lbl_pause.text()
+    assert panel.btn_pause_resume.isEnabled()
+    panel._pause_buttons[1].click()       # 30 минут
+    assert state["remaining"] == 1800
+    assert "осталось 30 мин 00 с" in panel.lbl_pause.text()
+    panel.btn_pause_resume.click()
+    assert state["remaining"] == 0
+    assert "активны" in panel.lbl_pause.text()
+    assert not panel.btn_pause_resume.isEnabled()
+    panel.deleteLater()
+
+
+def test_pause_card_is_safe_without_host(monkeypatch, tmp_path):
+    panel = make_panel(monkeypatch, tmp_path, host=None)
+    assert "главного окна" in panel.lbl_pause.text()
+    assert not panel.btn_pause_resume.isEnabled()
+    assert all(not button.isEnabled() for button in panel._pause_buttons)
+    panel.deleteLater()
+
+
 @pytest.mark.parametrize("start,end", [
     ("25:99", "08:00"),
     ("abc", "08:00"),

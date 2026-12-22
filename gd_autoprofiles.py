@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import QInputDialog
 import gd_bg
 import gd_changes
 import gd_hz
+import gd_pause
 import gd_i18n as i18n
 import gd_modes
 import gd_presets
@@ -345,6 +346,8 @@ class AutoProfiles:
         не делает и не мешает сторожу гаммы.
         """
         if self.is_quitting or getattr(self, "_reset_running", False):
+            return
+        if gd_pause.paused(self.config):
             return
         if self._hz_busy:
             self._auto_hz_pending = True

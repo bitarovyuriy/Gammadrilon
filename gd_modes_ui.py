@@ -348,6 +348,9 @@ class ModePanel(QWidget):
         self.custom.activated[int].connect(self.pick)
         row.addWidget(self.custom, 1)
         root.addLayout(row)
+        self.source = _label("")
+        self.source.hide()
+        root.addWidget(self.source)
         self.tools = bottom = QHBoxLayout()
         bottom.setSpacing(th.SPACE_S)
         self.note = _label("")
@@ -417,3 +420,11 @@ class ModePanel(QWidget):
         if note == i18n.t("Режим: {v0}", v0=title):
             note = ""
         self.note.setText(note or i18n.t("Режим на 15 с и привязка приложений"))
+        source_fn = getattr(session, "active_source", None)
+        source = source_fn() if callable(source_fn) else ""
+        if source:
+            self.source.setText(i18n.t("Включил: {v0}", v0=source))
+            self.source.show()
+        else:
+            self.source.setText("")
+            self.source.hide()

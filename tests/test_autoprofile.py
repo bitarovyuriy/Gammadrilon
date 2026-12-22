@@ -88,6 +88,25 @@ class FakeWindow:
     _restore_saved_hz = staticmethod(gd_main.MainWindow._restore_saved_hz)
 
 
+def test_pause_stops_auto_profile_and_does_not_replay_after_resume(monkeypatch):
+    import gd_pause
+
+    window = FakeWindow([{"exe": "game.exe", "preset": 1}], PRESETS)
+    gd_pause.start(window.config, 30)
+
+    with_focus(monkeypatch, window, 10, "game.exe")
+    assert window.applied == [], "на паузе автопрофиль не переключает параметры"
+    assert window._auto_prev_index is None and window.current_preset_index == 0
+    assert window.config["settings"]["auto_profiles_on"] is True
+    assert window.config["settings"]["auto_profiles"][0]["exe"] == "game.exe"
+
+    gd_pause.resume(window.config)
+    with_focus(monkeypatch, window, 10, "game.exe")
+    assert window.applied == [(1, True)]
+    with_focus(monkeypatch, window, 10, "game.exe")
+    assert window.applied == [(1, True)], "повторный тик не даёт лишнего переключения"
+
+
 def with_focus(monkeypatch, window: FakeWindow, pid: int, exe: str):
     monkeypatch.setattr(gd_winwatch, "process_path",
                         lambda value: f"C:\\Games\\{exe}" if value == pid else "")
