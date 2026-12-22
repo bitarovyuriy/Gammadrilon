@@ -20,6 +20,7 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QCheckBox,
     QGridLayout,
@@ -57,6 +58,21 @@ def _result_error(result) -> str | None:
     return None
 
 
+class ResolverTable(QTableWidget):
+    """На узком экране пара адресов встаёт в две строки, результаты остаются рядом."""
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        width = self.viewport().width()
+        if width > 0 and event.oldSize().width() != width:
+            for column, share in enumerate((0.19, 0.30, 0.23)):
+                self.setColumnWidth(column, round(width * share))
+            # Для списка из шести резолверов достаточно одной общей прокрутки страницы.
+            self.verticalHeader().setDefaultSectionSize(44 if width < 560 else 32)
+            self.setMinimumHeight(self.verticalHeader().length() + self.horizontalHeader().height()
+                                  + 2 * self.frameWidth())
+
+
 class DnsWidget(QWidget):
     def __init__(self, standalone: bool = False):
         super().__init__()
@@ -81,27 +97,27 @@ class DnsWidget(QWidget):
         title.setObjectName("Title")
         title.setVisible(self._standalone)
         head.addWidget(title)
-        head.addStretch(1)
         self.lbl_now = QLabel("—")
         self.lbl_now.setObjectName("Hint")
-        head.addWidget(self.lbl_now)
+        self.lbl_now.setWordWrap(True)
+        self.lbl_now.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        head.addWidget(self.lbl_now, 1)
         root.addLayout(head)
 
         card, lay = make_card(i18n.t("РЕЗОЛВЕРЫ"))
-        self.table = QTableWidget(len([r for r in gd_dns.RESOLVERS if True]), 4)
+        self.table = ResolverTable(len(gd_dns.RESOLVERS), 4)
+        self.table.setObjectName("ResolversTable")
         self.table.setHorizontalHeaderLabels([i18n.t("Резолвер"), i18n.t("Сервер"), i18n.t("Медиана"), i18n.t("Разброс / потери")])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         hh = self.table.horizontalHeader()
+        hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hh.setSectionResizeMode(0, QHeaderView.Interactive)
         hh.setSectionResizeMode(1, QHeaderView.Interactive)
         hh.setSectionResizeMode(2, QHeaderView.Interactive)
         hh.setSectionResizeMode(3, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 130)
-        self.table.setColumnWidth(1, 200)
-        self.table.setColumnWidth(2, 150)
         self.table.setMinimumHeight(230)
         # сетка сеткой, а разделяют строки линии-подчёркивания из QSS (`QTableWidget::item`)
         self.table.setShowGrid(False)
@@ -255,7 +271,9 @@ class DnsWidget(QWidget):
             return
         row = self._row_of("custom")
         if row >= 0:
-            self.table.setItem(row, 1, QTableWidgetItem(val))
+            addresses = QTableWidgetItem(val)
+            addresses.setToolTip(val)
+            self.table.setItem(row, 1, addresses)
             self.table.setCurrentCell(row, 0)
 
     # -- замер --------------------------------------------------------------

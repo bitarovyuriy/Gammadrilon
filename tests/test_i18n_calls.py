@@ -50,6 +50,21 @@ def t_calls(path: Path) -> list[tuple[str, set[str], int]]:
     return found
 
 
+def bound_ui_text(path: Path) -> list[tuple[str, int]]:
+    """Строки, переданные в привязки текста и подсказок интерфейса."""
+    tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or getattr(node.func, "attr", None) not in ("bind_text", "bind_tooltip"):
+            continue
+        if len(node.args) < 2 or not isinstance(node.args[1], ast.Constant):
+            continue
+        text = node.args[1].value
+        if isinstance(text, str):
+            found.append((text, node.lineno))
+    return found
+
+
 def test_arguments_match_placeholders():
     table = russian_strings()
     problems = []
@@ -70,3 +85,24 @@ def test_arguments_match_placeholders():
             if extra:
                 problems.append(f"{path.name}:{line} лишние аргументы {sorted(extra)}")
     assert not problems, "; ".join(problems[:8])
+
+
+def test_controls_and_history_have_english_text():
+    # t() допускает прямой русский ключ и без словаря молча возвращает его в EN.
+    features = (
+        "main", "gd_autoclean", "gd_autoprofiles", "gd_changes", "gd_dashboard_ui", "gd_devices",
+        "gd_gamma", "gd_gamma_ui", "gd_gpu_ui", "gd_journal", "gd_journal_ui", "gd_modes", "gd_modes_ui",
+        "gd_perf", "gd_perf_ui", "gd_power_ui", "gd_profiles", "gd_rules", "gd_rules_ui", "gd_session_ui",
+        "gd_utils_ui", "gd_zapret", "gd_zapret_ui", "gd_zapret_update", "gd_gpu_service",
+    )
+    english = {**gd_i18n.DIRECT, **gd_i18n.STRINGS["en"]}
+    missing = []
+    for module in features:
+        path = ROOT / (module + ".py")
+        for text, _, line in t_calls(path):
+            if re.search("[А-ЯЁа-яё]", text) and not english.get(text):
+                missing.append(f"{module}:{line} {text}")
+        for text, line in bound_ui_text(path):
+            if re.search("[А-ЯЁа-яё]", text) and not english.get(text):
+                missing.append(f"{module}:{line} {text}")
+    assert not missing, "; ".join(missing[:8])

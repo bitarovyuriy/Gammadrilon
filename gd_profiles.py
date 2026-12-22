@@ -13,6 +13,7 @@ from pathlib import Path
 
 import gd_i18n as i18n
 import gd_state
+import gd_presets
 
 APP_TAG = "Gammadrilon"
 #: 4 — в файле появился раздел "settings" (настройки приложения и пресеты гаммы);
@@ -190,10 +191,40 @@ def import_all(path: str | Path, apply_settings=None) -> tuple[bool, str]:
         return False, i18n.t("файл не читается как JSON: {v0}", v0=exc)
     if not isinstance(data, dict) or data.get("app") != APP_TAG:
         return False, i18n.t("это не файл настроек Gammadrilon")
+    if not gd_state.valid_json_utf8(data):
+        return False, i18n.t("Повреждён раздел настроек: {v0}.", v0="Unicode")
+
+    if "settings" in data:
+        error = gd_presets.import_error(data["settings"])
+        if error:
+            return False, error
 
     done = []
     failed = []
     notes = []
+    imported_presets = []
+    settings = data.get("settings")
+    if isinstance(settings, dict) and settings:
+        if apply_settings is None:
+            notes.append(i18n.t(
+                "Настройки приложения в файле есть, но перенос идёт без окна: применяю только профили."))
+        else:
+            # Один набор ID на оба файла: окно применит пресеты, а правила
+            # должны ссылаться на них уже до первого перезапуска.
+            imported_presets = settings.get("presets", [])
+            gd_presets.identify(imported_presets)
+            try:
+                settings_ok, note = apply_settings(settings)
+            except Exception as exc:  # noqa: BLE001 — чужой конфиг не должен ронять импорт
+                settings_ok = False
+                note = i18n.t("настройки приложения применить не удалось: {v0}", v0=exc)
+            if settings_ok:
+                done.append(i18n.t("настройки приложения"))
+                if note:
+                    notes.append(note)
+            else:
+                return False, note or i18n.t("настройки приложения применить не удалось")
+
     rules = data.get("rules")
     if "rules" in data:
         if isinstance(rules, list):
@@ -201,6 +232,8 @@ def import_all(path: str | Path, apply_settings=None) -> tuple[bool, str]:
             if dropped:
                 notes.append(i18n.t("Правила: отброшено повреждённых записей — {v0}.", v0=dropped))
             if clean_rules or not dropped:
+                if imported_presets:
+                    gd_rules.bind_actions(clean_rules, imported_presets)
                 if gd_rules.save_rules(clean_rules):
                     done.append(i18n.t("правила ({v0})", v0=len(clean_rules)))
                 else:
@@ -239,24 +272,6 @@ def import_all(path: str | Path, apply_settings=None) -> tuple[bool, str]:
             done.append(i18n.t("автоочистка ОЗУ"))
         else:
             failed.append(i18n.t("автоочистка ОЗУ"))
-
-    settings = data.get("settings")
-    if isinstance(settings, dict) and settings:
-        if apply_settings is None:
-            notes.append(i18n.t(
-                "Настройки приложения в файле есть, но перенос идёт без окна: применяю только профили."))
-        else:
-            try:
-                settings_ok, note = apply_settings(settings)
-            except Exception as exc:  # noqa: BLE001 — чужой конфиг не должен ронять импорт
-                settings_ok = False
-                note = i18n.t("настройки приложения применить не удалось: {v0}", v0=exc)
-            if settings_ok:
-                done.append(i18n.t("настройки приложения"))
-                if note:
-                    notes.append(note)
-            else:
-                notes.append(note or i18n.t("настройки приложения применить не удалось"))
 
     if not done:
         if failed:

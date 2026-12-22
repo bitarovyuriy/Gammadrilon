@@ -126,7 +126,7 @@ def supported_rates(device: str | None = None) -> list[int]:
     return sorted(rates)
 
 
-def set_refresh(device: str | None, hertz: int, test_only: bool = False) -> tuple[bool, str]:
+def set_refresh(device: str | None, hertz: int, test_only: bool = False, *, persist: bool = True) -> tuple[bool, str]:
     """Сменить только частоту. Остальные поля берутся из текущего режима."""
     base = current(device)
     if base is None:
@@ -142,7 +142,7 @@ def set_refresh(device: str | None, hertz: int, test_only: bool = False) -> tupl
     devmode.dmFields = DM_DISPLAYFREQUENCY
     devmode.dmSize = ctypes.sizeof(DEVMODEW)
 
-    flags = CDS_TEST if test_only else CDS_UPDATEREGISTRY
+    flags = CDS_TEST if test_only else (CDS_UPDATEREGISTRY if persist else 0)
     code = _user32.ChangeDisplaySettingsExW(device, ctypes.byref(devmode), None, flags, None)
     if code == DISP_CHANGE_SUCCESSFUL:
         return True, CODES[code]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -104,24 +105,25 @@ class _Host:
 
 
 class _Monitor:
-    def __init__(self, name):
+    def __init__(self, name, supported=True):
         self.description = name
+        self.supported = supported
 
 
-def test_saved_ddc_monitor_wins_over_first(monkeypatch):
-    monitors = [_Monitor("Первый"), _Monitor("Второй")]
-    monkeypatch.setattr(gd_main, "usable_monitors", lambda ddc: monitors)
+def test_saved_ddc_monitor_wins_over_first():
+    second = _Monitor("Второй")
+    ddc = SimpleNamespace(monitors=[_Monitor("Первый"), _Monitor("Без DDC", supported=False), second])
     host = _Host(_Pick(1))
 
-    assert gd_main.MainWindow._picked_ddc_monitor(host, object()) is monitors[1]
+    assert gd_main.MainWindow._picked_ddc_monitor(host, ddc) is second
 
 
-def test_single_monitor_is_returned(monkeypatch):
-    monitors = [_Monitor("Единственный")]
-    monkeypatch.setattr(gd_main, "usable_monitors", lambda ddc: monitors)
+def test_single_monitor_is_returned():
+    monitor = _Monitor("Единственный")
+    ddc = SimpleNamespace(monitors=[monitor])
     host = _Host(_Pick(0))
 
-    assert gd_main.MainWindow._picked_ddc_monitor(host, object()) is monitors[0]
+    assert gd_main.MainWindow._picked_ddc_monitor(host, ddc) is monitor
 
 
 # --- zapret: откат возвращает обход ----------------------------------------

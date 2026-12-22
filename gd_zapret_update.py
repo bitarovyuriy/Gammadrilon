@@ -92,7 +92,12 @@ def installed_version(root: str | None) -> str | None:
             continue
         if text and len(text) < 40:
             return text.splitlines()[0].strip()
-    return None
+    try:
+        service = (base / "service.bat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.search(r'(?im)^\s*set\s+"?LOCAL_VERSION=([0-9][A-Za-z0-9._-]{0,38})"?\s*$', service)
+    return match.group(1) if match else None
 
 
 def parse_version(text: str) -> tuple:
@@ -427,9 +432,9 @@ def validate_zip(zip_path: str | Path) -> tuple[bool, str]:
         with zipfile.ZipFile(zip_path) as zf:
             if _safe_zip_members(zf):
                 return False, i18n.t("архив содержит опасные пути")
-            names = [n.replace("\\", "/") for n in zf.namelist()]
-            if not any(n.endswith("bin/winws.exe") for n in names):
-                return False, i18n.t("в архиве нет bin\\winws.exe")
+            names = [n.replace("\\", "/").lower() for n in zf.namelist()]
+            if not any(n.endswith(("bin/winws.exe", "bin/winws2.exe")) for n in names):
+                return False, i18n.t("в архиве нет bin\\winws.exe или bin\\winws2.exe")
     except (zipfile.BadZipFile, OSError) as exc:
         return False, i18n.t("битый архив: {v0}", v0=exc)
     return True, ""
@@ -450,13 +455,16 @@ def extract_archive(zip_path: str | Path, staging: str | Path) -> tuple[bool, st
     except (zipfile.BadZipFile, OSError) as exc:
         return False, i18n.t("не удалось распаковать: {v0}", v0=exc)
 
-    if (staging / "bin" / "winws.exe").is_file():
+    def has_engine(root: Path) -> bool:
+        return any((root / "bin" / name).is_file() for name in ("winws.exe", "winws2.exe"))
+
+    if has_engine(staging):
         return True, staging
     children = [p for p in staging.iterdir() if p.is_dir()]
     for child in children:
-        if (child / "bin" / "winws.exe").is_file():
+        if has_engine(child):
             return True, child
-    return False, i18n.t("в архиве нет папки bin\\winws.exe")
+    return False, i18n.t("в архиве нет папки с winws.exe или winws2.exe")
 
 
 # --------------------------------------------------------------------------

@@ -79,8 +79,8 @@ def foreground() -> tuple[int, int]:
 class ForegroundWatcher:
     """Зовёт `on_change(hwnd, pid)` при каждой смене активного окна.
 
-    Свои окна отфильтрованы на уровне WinAPI (`WINEVENT_SKIPOWNPROCESS`),
-    повторный вызов для того же hwnd — тоже (бывает при смене фокуса внутри).
+    Повторный вызов для того же hwnd не передаём. Собственное окно важно:
+    это тоже выход из игры, а следующее событие может быть для того же hwnd игры.
     """
 
     def __init__(self, on_change) -> None:
@@ -106,7 +106,7 @@ class ForegroundWatcher:
         self._proc = _WINEVENTPROC(_callback)
         self._hook = _user32.SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, self._proc,
-            0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+            0, 0, WINEVENT_OUTOFCONTEXT)
         if not self._hook:
             self._proc = None
             return False

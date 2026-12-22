@@ -62,7 +62,22 @@ import gd_rules  # noqa: E402
 import main as gd_main  # noqa: E402
 
 # Проверяем интерфейс с заглушками записи системных настроек.
-gd_main.GammaController._set_on_hdc = lambda *args: True
+# Записываем LUT в память: после записи проверяется и обратное чтение.
+_ramps = [tuple([i * 257 for i in range(256)] for _ in range(3))]
+
+
+def _save_ramp(controller, dc, buffer):
+    _ramps[0] = tuple(list(buffer[n:n + 256]) for n in (0, 256, 512))
+    return True
+
+
+gd_main.GammaController._set_on_hdc = _save_ramp
+gd_main.GammaController._read_from_hdc = lambda *a: _ramps[0]
+gd_main.MainWindow._start_ddc_probe = lambda self: None
+gd_main.MainWindow._sync_startup = lambda self: None
+gd_main.MainWindow._start_foreground_watch = lambda self: None
+gd_main.MainWindow._gpu_autostart_check = lambda self: None
+gd_main.MainWindow._start_sensor_helper = lambda self: None
 gd_main.gd_hz.set_refresh = lambda *args, **kwargs: (True, "smoke test")
 _power_client_init = gd_power_ui.PowerClient.__init__
 
@@ -358,6 +373,13 @@ check("главный экран: экран собран", isinstance(home, gd_
 assert home is not None, "главный экран не собрался — дальше проверять нечего"
 check("главный экран: плитки на месте", len(getattr(home, "_tiles", {})) >= 4,
       f"плиток={len(getattr(home, '_tiles', {}))}")
+check("главный экран: режимы и экран видны без добавления сетевых виджетов",
+      bool(home.modes.buttons) and "w.gamma" in home._tiles and "w.zapret" not in home._tiles)
+# Старые раскладки по-прежнему должны показывать широкую сетевую плитку.
+_start_layout = home.layout_model
+home.layout_model = gd_dashboard.add_tile(_start_layout, "w.zapret")
+home.reload()
+pump(120)
 _zap = getattr(home, "_tiles", {}).get("w.zapret")
 check("обход DPI: на плитке тумблер, список стратегий и три фильтра",
       isinstance(_zap, gd_dashboard_ui.ZapretTile)
@@ -370,6 +392,9 @@ check("обход DPI: плитка стоит широкой строкой (и
       _zap is not None and _zap.width() > _zap.minimumSizeHint().width(),
       f"ширина={getattr(_zap, 'width', lambda: 0)()}, "
       f"минимум={getattr(_zap, 'minimumSizeHint', lambda: None)()}")
+home.layout_model = _start_layout
+home.reload()
+pump(120)
 _sums = [sum(int(t["w"]) for t in row["tiles"]) for row in home.layout_model["rows"]]
 check("главный экран: каждая строка набрана ровно на 12 колонок",
       bool(_sums) and all(s == gd_dashboard.COLUMNS for s in _sums), str(_sums))
@@ -378,7 +403,7 @@ check("главный экран: в обычном режиме кнопки п
       f"каталог={home.btn_add.isVisible()}, сброс={home.btn_reset.isVisible()}")
 home.set_edit(True)
 pump(120)
-check("главный экран: «Правка» показывает каталог и сброс",
+check("главный экран: «Виджеты» показывает каталог и сброс",
       home.btn_add.isVisible() and home.btn_reset.isVisible(), "")
 home.set_edit(False)
 pump(120)
@@ -583,7 +608,14 @@ _tmpdir = Path(tempfile.mkdtemp(prefix="gd_rules_"))
 # лог правил и «как было» для DNS — во временную папку: настоящие данные не трогаем
 gd_rules._base_dir = lambda: _tmpdir
 gd_dns.state_path = lambda: _tmpdir / "dns_state.json"
-gd_journal.record = lambda *a, **kw: _records.__setitem__("journal", _records["journal"] + 1)
+
+
+def _counted_record(*args, **kwargs):
+    _records["journal"] += 1
+    return _real_journal(*args, **kwargs)
+
+
+gd_journal.record = _counted_record
 gd_toast.show_toast = lambda *a, **kw: _records.__setitem__("toast", _records["toast"] + 1)
 gd_metrics.request_dns = lambda: _records.__setitem__("dns_req", _records["dns_req"] + 1)
 
@@ -680,9 +712,9 @@ try:
     _real_toggle, _real_sound = gd_perf.toggle, gd_perf.play_sound
     _save_before = win._save_config
     _sounds: list = []
-    gd_perf.toggle = lambda cfg, power, gpu: {"ok": True, "state": "limited",
+    gd_perf.toggle = lambda cfg, power, gpu, on_done, **kw: on_done({"ok": True, "state": "limited",
                                               "limited": True, "cpu": "eco",
-                                              "gpu": "quiet", "errors": []}
+                                              "gpu": "quiet", "errors": []})
     gd_perf.play_sound = lambda limited: _sounds.append(limited)
     win._save_config = lambda *a, **kw: None      # конфиг пользователя не трогаем
     try:
@@ -775,9 +807,19 @@ try:
     gd_profiles.quiet_path = lambda: _quiet_dir / "quiet_hour.json"
     _power_calls: list = []
     _real_power_call = win._power_page.client.call
+    import gd_devices  # noqa: E402
+    import gd_power  # noqa: E402
+    _real_device_read = gd_devices.read
+    _base = {"active_scheme": "system", "profile": None, "values": {}}
+    _eco = {"active_scheme": "eco", "clone_scheme": "eco", "profile": "eco", "active_is_clone": True,
+            "original_scheme": "system",
+            "values": {k: {"ac": v, "dc": v} for k, v in gd_power.PROFILES["eco"].items()}}
+    _cpu = [_base]
+    gd_devices.read = lambda kind: _cpu[0] if kind == "cpu" else _real_device_read(kind)
 
     def _power_call(command, **_kwargs):
         _power_calls.append(command)
+        _cpu[0] = _base if command["cmd"] == "restore" else _eco
         return {"ok": True}
 
     def _wait_quiet_result():
@@ -807,7 +849,7 @@ try:
     check("тихий час: состояние «применён» записано, чтобы тик не спамил тостами",
           bool(gd_profiles.load_quiet().get("applied")))
 
-    win.gamma_controller.apply = lambda *a, **kw: True
+    win.gamma_controller.apply = _real_gamma_apply
     _fail_toasts.clear()
     win._quiet_apply({"enabled": True, "start": "23:00", "end": "08:00"})
     _wait_quiet_result()
@@ -825,6 +867,7 @@ try:
 
     win.gamma_controller.apply = _real_gamma_apply
     win._power_page.client.call = _real_power_call
+    gd_devices.read = _real_device_read
     gd_profiles.quiet_path = _real_quiet_path
     shutil.rmtree(_quiet_dir, ignore_errors=True)
     gd_toast.show_toast = lambda *a, **kw: _records.__setitem__("toast", _records["toast"] + 1)
@@ -1067,11 +1110,43 @@ _power.client._proc = None
 check("CPU: вкладка построена на старте, но процесса компаньона у неё нет",
       _power is not None and _power.service_alive() is False, str(_power.service_alive()))
 
-_pui_src = open(os.path.join(ROOT, "gd_power_ui.py"), encoding="utf-8").read()
-check("CPU: статус опрашивается только честным путём (read_status, без спавна)",
-      _pui_src.count("read_status(self.client)") == 2
-      and 'self.client.call({"cmd": "status"})' not in _pui_src,
-      f"read_status: {_pui_src.count('read_status(self.client)')}")
+# Проверяем и ручное, и периодическое чтение по поведению, а не числу строк в исходнике.
+_status_calls = []
+_saved_read = gd_power_ui.read_status
+_saved_call = _power.client.call
+
+
+def _read_status(client):
+    _status_calls.append(client)
+    return _resp_local
+
+
+def _invalid_call(*args, **kwargs):
+    _status_calls.append("unexpected spawn")
+    return {"ok": False}
+
+
+def _wait_status():
+    until = time.monotonic() + 3
+    while _power._status_periodic._busy and time.monotonic() < until:
+        pump(10)
+
+
+_power._status_periodic.stop()
+_wait_status()
+try:
+    gd_power_ui.read_status = _read_status
+    _power.client.call = _invalid_call
+    _power._refresh_status()
+    _wait_status()
+    _power._status_periodic.trigger()
+    _wait_status()
+    check("CPU: ручной и периодический опрос читают статус без запуска компаньона",
+          _status_calls == [_power.client, _power.client] and _power.client._proc is None,
+          f"запросов: {len(_status_calls)}")
+finally:
+    gd_power_ui.read_status = _saved_read
+    _power.client.call = _saved_call
 
 # профиль от прошлой сессии без компаньона откатывается сам — один раз за сессию
 _power._status_periodic.stop()      # опрос выключаем: проверяем логику напрямую

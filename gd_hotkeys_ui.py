@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (  # noqa: E402
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -61,6 +62,42 @@ DEFAULTS = {
 }
 
 
+class ShortcutHints(QLabel):
+    """Свободное место после метрик. При сжатии приоритет у стоп-крана."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.setObjectName("StatusHint")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.refresh(config)
+
+    def refresh(self, config):
+        keys = config["settings"].get("hotkeys", {})
+        labels = (("reset_everything", i18n.t("status.stop")), ("reset", i18n.t("status.reset")),
+                  ("palette", i18n.t("status.palette")))
+        self._hints = []
+        for action, title in labels:
+            combo = gd_hotkeys.canonical(keys.get(action, DEFAULTS[action]))
+            if combo:
+                self._hints.append(f"{combo.title()} — {title}")
+        self.setToolTip("  ·  ".join(reversed(self._hints)))
+        self._fit()
+
+    def _fit(self):
+        text = ""
+        for hint in self._hints:
+            candidate = hint + "  ·  " + text if text else hint
+            if self.fontMetrics().horizontalAdvance(candidate) <= self.contentsRect().width():
+                text = candidate
+        self.setText(text)
+
+    def resizeEvent(self, a0):  # noqa: N802
+        super().resizeEvent(a0)
+        self._fit()
+
+
 class HotkeysPanel(QWidget):
     """Таблица «действие → сочетание» с кнопками «Убрать» и «Сохранить»."""
 
@@ -86,6 +123,7 @@ class HotkeysPanel(QWidget):
         )
 
         self.table = QTableWidget(len(ACTIONS), 3)
+        self.table.setObjectName("HotkeysTable")
         self.table.setHorizontalHeaderLabels(
             [i18n.t("Действие"), i18n.t("Сочетание"), ""]
         )
@@ -101,11 +139,13 @@ class HotkeysPanel(QWidget):
         self.table.setFrameShape(self.table.NoFrame)
 
         hotkeys = self._settings().get("hotkeys", {})
-        row_height = 40
-        clear_width = 52
+        row_height = 46
+        clear_width = 48
         for row, (key, label) in enumerate(ACTIONS):
             action = i18n.t(label)
-            self.table.setItem(row, 0, QTableWidgetItem(action))
+            caption = QTableWidgetItem(action)
+            caption.setToolTip(action)
+            self.table.setItem(row, 0, caption)
 
             edit = QLineEdit()
             edit.setAccessibleName(action)

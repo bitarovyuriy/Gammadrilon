@@ -146,10 +146,17 @@ def cpu_status() -> dict:
                 "stale": not available or _cpu_miss > 0 or age is None or age > max(CPU_TTL_TRAY * 2, 10)}
 
 
+def publish_gpu(state: dict) -> None:
+    """Сразу положить в общий кэш снимок, прочитанный после записи лимита."""
+    _record_gpu(dict(state), time.monotonic())
+
+
 def _record_gpu(state, now):
     global _gpu_miss, _gpu_last_success
 
     with _lock:
+        if now < _gpu_last_success:  # фоновый опрос начался до подтверждённой записи
+            return
         if state is not None:
             _state["gpu"] = state
             _gpu_last_success = now

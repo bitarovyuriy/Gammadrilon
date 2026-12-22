@@ -35,57 +35,58 @@ def target_state(limited_now: bool) -> str:
     return "boost" if limited_now else "limited"
 
 
-def toggle(config: dict, power_page, gpu_page) -> dict:
-    """Переключить ограничения CPU+GPU по настройкам. Возвращает отчёт.
+def toggle(config: dict, power_page, gpu_page, *, on_done, source=None) -> None:
+    """Одна попытка на компонент. Флаг меняется только после всех подтверждений."""
+    import gd_gpu
 
-    Ничего не бросает наружу: CPU и GPU применяются независимо, отказ одной
-    половины не мешает другой. `config["settings"]["perf_limited"]` обновляется
-    только когда что-то реально ушло в работу; файл сохраняет вызывающий —
-    окно знает свой save_fn.
-    """
     settings = config.setdefault("settings", {})
+    limited = not bool(settings.get("perf_limited", False))
+    state = target_state(not limited)
     profiles = settings.get("perf_profiles")
-    if not isinstance(profiles, dict):
-        profiles = {}
-    limited_now = bool(settings.get("perf_limited", False))
-    state = target_state(limited_now)
-    spec = profiles.get(state)
-    if not isinstance(spec, dict):
-        spec = {}
-    cpu = str(spec.get("cpu") or "")
-    gpu = str(spec.get("gpu") or "")
+    spec = profiles.get(state) if isinstance(profiles, dict) else None
+    spec = spec if isinstance(spec, dict) else {}
+    pages = {"cpu": (power_page, CPU_IDS), "gpu": (gpu_page, gd_gpu.GPU_PROFILES)}
+    targets = {kind: str(spec[kind]) for kind in pages if spec.get(kind)}
+    pending = set(targets)
+    source = source or i18n.t("горячая клавиша")
+    report: dict = {"ok": False, "state": state, "limited": limited, "source": source,
+              "cpu": "", "gpu": "", "errors": [], "results": {}}
+    if not pending:
+        on_done(report)
+        return
 
-    report = {"ok": False, "state": state, "limited": not limited_now,
-              "cpu": "", "gpu": "", "errors": []}
-    if not cpu and not gpu:
-        return report
+    def settle(kind, reply):
+        if kind not in pending:
+            return
+        pending.remove(kind)
+        reply = reply if isinstance(reply, dict) else {"ok": None}
+        report["results"][kind] = reply
+        if reply.get("ok") is True:
+            report[kind] = targets[kind]
+        else:
+            note = reply.get("error") or i18n.t("Не подтверждено")
+            report["errors"].append(f"{kind.upper()}: {note}")
+        if not pending:
+            report["ok"] = not report["errors"]
+            if report["ok"]:
+                settings["perf_limited"] = limited
+            on_done(report)
 
-    source = i18n.t("горячая клавиша")
-    if cpu:
-        if cpu not in CPU_IDS:
-            report["errors"].append(i18n.t("профиль CPU не распознан: {v0}", v0=cpu))
-        elif power_page is not None:
-            try:
-                power_page.apply_profile(cpu, source=source)
-                report["cpu"] = cpu
-            except Exception as exc:  # noqa: BLE001
-                report["errors"].append(i18n.t("Профиль не применён: {v0}", v0=exc))
-    if gpu:
-        import gd_gpu
-
-        if gpu not in gd_gpu.GPU_PROFILES:
-            report["errors"].append(i18n.t("профиль GPU не распознан: {v0}", v0=gpu))
-        elif gpu_page is not None:
-            try:
-                gpu_page.apply_profile(gpu, source=source)
-                report["gpu"] = gpu
-            except Exception as exc:  # noqa: BLE001
-                report["errors"].append(i18n.t("Профиль GPU не применён: {v0}", v0=exc))
-
-    if report["cpu"] or report["gpu"]:
-        settings["perf_limited"] = not limited_now
-        report["ok"] = True
-    return report
+    for kind, target in targets.items():
+        page, available = pages[kind]
+        if page is None or target not in available:
+            settle(kind, {"ok": False, "error": i18n.t("Профиль недоступен.")})
+            continue
+        try:
+            started = page.apply_profile(target, source=source,
+                                         on_done=lambda result, key=kind: settle(key, result))
+        except Exception as exc:  # noqa: BLE001
+            if kind not in pending:
+                raise
+            settle(kind, {"ok": False, "error": str(exc)})
+            continue
+        if started is not True:
+            settle(kind, {"ok": False, "error": i18n.t("Операция не начата: занято или нет данных.")})
 
 
 # --- звук переключателя -------------------------------------------------------

@@ -21,7 +21,7 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -160,6 +160,31 @@ class ProcessPicker(QDialog):
         return out
 
 
+class SectionTabs(QTabWidget):
+    """Прокрутка ограничена открытым разделом, даже когда соседний намного длиннее."""
+
+    def _size(self, minimum):
+        page = self.currentWidget()
+        tabs = self.tabBar().sizeHint()
+        if page is None:
+            return tabs
+        body = page.minimumSizeHint() if minimum else page.sizeHint()
+        return QSize(max(tabs.width(), body.width()), tabs.height() + body.height())
+
+    def minimumSizeHint(self):  # noqa: N802
+        return self._size(True)
+
+    def sizeHint(self):  # noqa: N802
+        return self._size(False)
+
+    def heightForWidth(self, width):  # noqa: N802
+        page = self.currentWidget()
+        if page is None:
+            return self.tabBar().sizeHint().height()
+        height = max(page.minimumSizeHint().height(), page.heightForWidth(width))
+        return self.tabBar().sizeHint().height() + height
+
+
 class UtilsWidget(QWidget):
     def __init__(self, standalone: bool = False, host=None):
         super().__init__()
@@ -193,7 +218,7 @@ class UtilsWidget(QWidget):
         # Разделы вместо простыни: на 1280x860 страница не влезала в окно и
         # карточки обрезались. Вкладки держат каждый блок на своём месте, а
         # тяжёлые разделы (игры, правила) собираются при первом заходе.
-        self._tabs = QTabWidget()
+        self._tabs = SectionTabs()
         self._tabs.setObjectName("SubTabs")
         self._tabs.setDocumentMode(True)
         # стрелки прокрутки вкладок появлялись, хотя места хватает:
@@ -288,6 +313,12 @@ class UtilsWidget(QWidget):
         self.chk_auto = QCheckBox(i18n.t("Включить автоочистку"))
         self.chk_auto.stateChanged.connect(self._save_auto)
         arow.addWidget(self.chk_auto)
+        if self.host is not None:
+            allow = QPushButton(i18n.t("Разрешить до выхода"))
+            allow.clicked.connect(self._allow_auto)
+            self.chk_auto.toggled.connect(allow.setEnabled)
+            self._allow_button = allow
+            arow.addWidget(allow)
         arow.addStretch(1)
         lay2.addLayout(arow)
 
@@ -312,6 +343,7 @@ class UtilsWidget(QWidget):
         lay2.addLayout(thresholds)
         self.lbl_auto = QLabel(i18n.t("Автоочистка выключена."))
         self.lbl_auto.setObjectName("Hint")
+        self.lbl_auto.setWordWrap(True)
         lay2.addWidget(self.lbl_auto)
         self._tab_mem.addWidget(card2)
 
@@ -409,9 +441,9 @@ class UtilsWidget(QWidget):
         urow = QHBoxLayout()
         urow.addWidget(self.chk_updates)
         urow.addWidget(self.btn_updates)
-        urow.addWidget(self.btn_install_update)
         urow.addStretch(1)
         lay_upd.addLayout(urow)
+        lay_upd.addWidget(self.btn_install_update, 0, Qt.AlignLeft)
 
 
         self.lbl_updates = QLabel(i18n.t("Обновления не проверялись."))
@@ -473,6 +505,7 @@ class UtilsWidget(QWidget):
                 self._section_lifecycle(previous, False)
             self._last_section = index
             self._section_lifecycle(index, True)
+            self._tabs.updateGeometry()
 
     def _build_section(self, key: str):
         box = getattr(self, f"_tab_{key}", None)
@@ -490,6 +523,8 @@ class UtilsWidget(QWidget):
                 from gd_rules_ui import RulesWidget
 
                 widget = RulesWidget(standalone=False)
+                widget.host = self.host
+                widget.reload()
                 if getattr(self.host, "_reset_running", False):
                     widget.set_resetting(True)
             else:
@@ -602,9 +637,32 @@ class UtilsWidget(QWidget):
             return
         self._refresh()
 
+    def _allow_auto(self):
+        if not self.chk_auto.isChecked() or getattr(self.host, "_reset_running", False):
+            return
+        self._allow_button.setEnabled(False)
+        client = self.host._rule_client()
+
+        def finished(result):
+            self._allow_button.setEnabled(self.chk_auto.isChecked())
+            self._set_status(i18n.t("Помощник запущен.") if result is True else
+                             i18n.t("Нет разрешения на автоочистку."), ok=result is True)
+            if result is True:
+                self.host._autoclean.next_try = 0.0
+                self.host._autoclean.status = ""
+
+        gd_bg.submit(client.ensure, finished, parent=self)
+
     def _auto_check(self, snap):
         if not self.chk_auto.isChecked():
             self.lbl_auto.setText(i18n.t("Автоочистка выключена."))
+            return
+        service = getattr(self.host, "_autoclean", None)
+        if service is not None:
+            self.lbl_auto.setText(service.status or i18n.t("Фоновая проверка включена. Для очистки разрешите запуск помощника."))
+            return
+        if snap.get("Free") is None or snap.get("Standby") is None:
+            self.lbl_auto.setText(i18n.t("Нет данных о свободной памяти или Standby."))
             return
         standby_mb = (snap.get("Standby") or 0) / 1024 ** 2
         free_mb = (snap.get("Free") or 0) / 1024 ** 2
@@ -896,12 +954,12 @@ class UtilsWidget(QWidget):
         return gd_rules._base_dir() / "autoclean.json"
 
     def _load_auto(self):
-        import json
+        import gd_autoclean
+        import gd_profiles
 
-        try:
-            data = json.loads(self._auto_path().read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            data = dict(gd_memory.AUTO_DEFAULTS, enabled=False)
+        data = gd_autoclean.settings(gd_profiles._read_autoclean())
+        if hasattr(self, "_allow_button"):
+            self._allow_button.setEnabled(data["enabled"])
         controls = self.chk_auto, self.sp_standby, self.sp_free
         previous = [control.blockSignals(True) for control in controls]
         try:
@@ -923,3 +981,6 @@ class UtilsWidget(QWidget):
         if not gd_state.write_json_atomic(self._auto_path(), data):
             self._set_status(i18n.t(
                 "Настройки автоочистки не сохранены: файл недоступен для записи."), ok=False)
+            self._load_auto()
+        elif getattr(self.host, "_autoclean", None) is not None:
+            self.host._autoclean.reload()

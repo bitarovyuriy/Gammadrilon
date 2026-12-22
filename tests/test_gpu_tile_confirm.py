@@ -48,7 +48,8 @@ class FakePage:
         self.busy = False
         self.sync_result = sync_result
 
-    def apply_profile(self, profile):
+    def apply_profile(self, profile, *, source=None):
+        self.source = source
         if self.busy:
             return False
         self.applied.append(profile)
@@ -171,6 +172,8 @@ def _gpu_page(monkeypatch):
     page = gd_gpu_ui.GpuWidget(standalone=False, config={})
     jobs.clear()                        # фоновая проверка конфликтов из _build
     page._state = state
+    state["uuid"] = "simulated-card"
+    monkeypatch.setattr(gd_gpu_ui.gd_gpu, "read_state", lambda: dict(state))
     page._journal = lambda *args, **kwargs: None
     page._tick_later = lambda *args, **kwargs: None
     return page, jobs
@@ -178,7 +181,10 @@ def _gpu_page(monkeypatch):
 
 def test_widget_emits_profile_result_only_after_background_apply(monkeypatch):
     page, jobs = _gpu_page(monkeypatch)
-    page.client = SimpleNamespace(call=lambda request, timeout=None: {"ok": True})
+    def apply(request, timeout=None):
+        page._state["pl"] = request["pl"]
+        return {"ok": True}
+    page.client = SimpleNamespace(call=apply)
     events = []
     page.profile_result.connect(lambda name, ok: events.append((name, ok)))
 
@@ -207,5 +213,20 @@ def test_widget_reports_failed_profile_and_keeps_confirmed_state(monkeypatch):
     done(fn())
 
     assert events == [("quiet", False)]
+    assert page.current_profile() is None
+    page.deleteLater()
+
+
+def test_profile_rejected_on_mismatched_readback(monkeypatch):
+    page, jobs = _gpu_page(monkeypatch)
+    page.client = SimpleNamespace(call=lambda request, timeout=None: {"ok": True})
+    events, replies = [], []
+    page.profile_result.connect(lambda name, ok: events.append((name, ok)))
+    assert page.apply_profile("quiet", on_done=replies.append) is True
+    assert not events and not replies
+    assert page.apply_profile("game", on_done=replies.append) is False
+    work, done = jobs.pop()
+    done(work())
+    assert events == [("quiet", False)] and len(replies) == 1 and replies[0]["ok"] is None
     assert page.current_profile() is None
     page.deleteLater()

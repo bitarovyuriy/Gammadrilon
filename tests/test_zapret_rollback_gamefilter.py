@@ -187,8 +187,10 @@ def test_gamefilter_restart_captures_path_in_gui_thread(monkeypatch):
 
     page = NS(
         _worker=None,
-        _snap={"service_zapret": "RUNNING", "ours": None, "game_filter": "off"},
+        _snap={"service_zapret": "RUNNING", "ours": None, "game_filter": "off",
+               "service_strategy": "general (ALT13)"},
         _path=path_from_gui,
+        _strategy_by_id=lambda sid: {"id": sid, "name": "ALT13"},
         chk_tcp=NS(isChecked=lambda: True),
         chk_udp=NS(isChecked=lambda: True),
         txt_gf_tcp=NS(text=lambda: "1024-65535"),
@@ -211,6 +213,7 @@ def test_gamefilter_restart_captures_path_in_gui_thread(monkeypatch):
     assert done is page._service_done
     assert page._worker is worker
     fn()
-    page._job_service.assert_called_once_with("restart", "C:/captured/zapret", None)
+    page._job_service.assert_called_once_with(
+        "install", "C:/captured/zapret", {"id": "general (ALT13)", "name": "ALT13"})
     page._render.assert_called_once()
     page._poll.trigger.assert_called_once()

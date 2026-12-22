@@ -20,7 +20,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.'), ('vendor/lhm', 'vendor/lhm')],
+    datas=[('icon.ico', '.'), ('vendor/lhm', 'vendor/lhm'), ('assets/controls', 'assets/controls')],
     hiddenimports=MODULES,
     hookspath=[str(SPEC_DIR / "tools/pyinstaller/hooks")],
     hooksconfig={},

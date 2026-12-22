@@ -2,8 +2,10 @@
 """Окно «Журнал изменений» (ТЗ 5.5): что менялось, было → стало, чем вызвано."""
 from __future__ import annotations
 
+import html
 import os
 import sys
+import threading
 
 # --- PyQt5 и не-ASCII путь к venv (exit 127 без traceback) ---
 try:
@@ -16,7 +18,9 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
-from PyQt5.QtCore import Qt
+from PyQt5 import sip
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QDialog,
@@ -40,10 +44,14 @@ import gd_i18n as i18n  # noqa: E402
 
 
 class JournalDialog(QDialog):
+    undoResult = pyqtSignal(bool, str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._undo_busy = False
+        self.undoResult.connect(self._apply_undo_result)
         self.setWindowTitle(i18n.t("Gammadrilon — журнал изменений"))
-        self.resize(620, 480)
+        self.resize(760, 500)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(*th.DIALOG_MARGINS)
@@ -54,7 +62,7 @@ class JournalDialog(QDialog):
         root.addWidget(title)
 
         hint = QLabel(
-            i18n.t("Каждое изменение питания: что было, что стало и чем вызвано (вкладка, трей или горячая клавиша).")
+            i18n.t("Изменения экрана и питания. Отмена доступна в этой сессии, если параметры не изменились снова.")
         )
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
@@ -63,6 +71,7 @@ class JournalDialog(QDialog):
         # честное состояние самого журнала: путь, число записей, доступность записи
         self.lbl_status = QLabel("")
         self.lbl_status.setObjectName("Hint")
+        self.lbl_status.setTextFormat(Qt.TextFormat.PlainText)
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setVisible(False)
         root.addWidget(self.lbl_status)
@@ -70,7 +79,12 @@ class JournalDialog(QDialog):
         self.list = QListWidget()
         self.list.setObjectName("JournalList")
         self.list.setAlternatingRowColors(False)
-        self.list.setSelectionMode(QListWidget.NoSelection)
+        self.list.setSelectionMode(QListWidget.SingleSelection)
+        self.list.setWordWrap(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setResizeMode(QListWidget.Adjust)
+        self.list.itemSelectionChanged.connect(self._update_controls)
+        self.list.currentItemChanged.connect(lambda *_: self._update_controls())
         # правый клик по записи: скопировать её или путь к файлу журнала —
         # отсюда строки уходят в письмо или отчёт без перепечатки руками
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -91,14 +105,21 @@ class JournalDialog(QDialog):
         btn_refresh = QPushButton(i18n.t("Обновить"))
         btn_refresh.setObjectName("Segment")
         btn_refresh.clicked.connect(self.reload)
+        self.btn_undo = QPushButton(i18n.t("Отменить изменение"))
+        self.btn_undo.setObjectName("Segment")
+        self.btn_undo.setToolTip(i18n.t(
+            "Отменить выбранное изменение, если контроллер подтвердит возможность отката."))
+        self.btn_undo.clicked.connect(self._undo_selected)
         btn_clear = QPushButton(i18n.t("Очистить журнал"))
         btn_clear.setObjectName("Segment")
         btn_clear.clicked.connect(self._clear)
+        self.btn_clear = btn_clear
         btn_close = QPushButton(i18n.t("Закрыть"))
         btn_close.setObjectName("PrimaryButton")
         btn_close.clicked.connect(self.accept)
         row.addWidget(btn_refresh)
         row.addWidget(btn_copy)
+        row.addWidget(self.btn_undo)
         row.addWidget(btn_clear)
         row.addStretch(1)
         row.addWidget(btn_close)
@@ -114,15 +135,14 @@ class JournalDialog(QDialog):
         # ломать отрисовку всего списка
         items = [e for e in report["items"] if isinstance(e, dict)]
         for e in items:
-            it = QListWidgetItem(gd_journal.human(e))
-            it.setToolTip(
-                i18n.t("причина: {v0}\nисточник: {v1}\nоткат: {v2}", v0=e.get('why') or '—',
-                       v1=e.get('source') or '—',
-                       v2=i18n.t('доступен') if e.get('reversible') else i18n.t('нет'))
-            )
+            eligible = self._can_undo(e)
+            it = QListWidgetItem(self._entry_text(e, eligible))
+            it.setData(Qt.UserRole, e)
+            it.setToolTip("<qt>" + html.escape(it.text()).replace("\n", "<br>") + "</qt>")
             self.list.addItem(it)
         self.empty.setVisible(not items)
         self.list.setVisible(bool(items))
+        self._update_controls()
 
         ok, err = gd_journal.probe()
         self._probe_ok = ok
@@ -142,6 +162,138 @@ class JournalDialog(QDialog):
         self.lbl_status.setStyleSheet(f"color: {th.MUTED if ok else th.WARN};")
         self.lbl_status.setText(text)
         self.lbl_status.setVisible(bool(text))
+
+    # -- выборочная отмена записи -------------------------------------------
+    @staticmethod
+    def _field_text(value) -> str:
+        if isinstance(value, str):
+            return value if value else "—"
+        if value is None:
+            return "—"
+        try:
+            return str(value)
+        except Exception:  # noqa: BLE001
+            return "?"
+
+    def _entry_text(self, entry: dict, eligible: bool) -> str:
+        status = i18n.t("доступна") if eligible else i18n.t("недоступна")
+        source = entry.get("source")
+        if source == "UI":
+            source = i18n.t("вручную")
+        detail = i18n.t(
+            "источник: {v0} · отмена: {v1}\nдо: {v2}\nпосле: {v3}",
+            v0=self._field_text(source), v1=status,
+            v2=self._field_text(entry.get("before")), v3=self._field_text(entry.get("after")),
+        )
+        why = entry.get("why")
+        if why and why != entry.get("target"):
+            detail += "\n" + i18n.t("причина: {v0}", v0=self._field_text(why))
+        return f"{gd_journal.heading(entry)} · {detail}"
+
+    def _can_undo(self, entry) -> bool:
+        """Отмена доступна только по подтверждению контроллера для точной записи."""
+        if not isinstance(entry, dict):
+            return False
+        ident = entry.get("id")
+        if not isinstance(ident, str) or not ident.strip():
+            return False
+        if entry.get("reversible") is not True:
+            return False
+        parent = self.parent()
+        can_undo = getattr(parent, "can_undo_change", None)
+        undo = getattr(parent, "undo_change", None)
+        if not callable(can_undo) or not callable(undo):
+            return False
+        try:
+            return can_undo(entry) is True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _selected_entry(self):
+        item = self.list.currentItem()
+        if item is None:
+            selected = self.list.selectedItems()
+            item = selected[0] if selected else None
+        if item is None:
+            return None
+        return item.data(Qt.UserRole)
+
+    def _update_controls(self):
+        if not hasattr(self, "btn_undo") or not hasattr(self, "btn_clear"):
+            return
+        self.btn_clear.setEnabled(not self._undo_busy)
+        if self._undo_busy:
+            self.btn_undo.setEnabled(False)
+        else:
+            self.btn_undo.setEnabled(self._can_undo(self._selected_entry()))
+
+    def _undo_selected(self):
+        if self._undo_busy:
+            return
+        entry = self._selected_entry()
+        if not self._can_undo(entry):
+            return
+        parent = self.parent()
+        undo = getattr(parent, "undo_change", None)
+        if not callable(undo):
+            self._show_note(i18n.t("Отмена недоступна."), ok=False)
+            return
+        self._undo_busy = True
+        self._update_controls()
+        state = {"called": False}
+
+        def finished(ok=False, note=""):
+            if state["called"]:
+                return
+            state["called"] = True
+            self._deliver_undo_result(bool(ok), str(note or ""))
+
+        try:
+            undo(entry, finished)
+        except Exception as exc:  # noqa: BLE001
+            if not state["called"]:
+                state["called"] = True
+                self._deliver_undo_result(False, str(exc))
+
+    def _deliver_undo_result(self, ok: bool, note: str):
+        try:
+            if sip.isdeleted(self):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        if threading.current_thread() is threading.main_thread():
+            self._apply_undo_result(ok, note)
+            return
+        try:
+            self.undoResult.emit(ok, note)
+        except RuntimeError:
+            pass
+
+    def _apply_undo_result(self, ok: bool, note: str):
+        try:
+            if sip.isdeleted(self):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        self._undo_busy = False
+        self.reload()
+        if ok:
+            text = (i18n.t("Изменение отменено: {v0}", v0=note)
+                    if note else i18n.t("Изменение отменено."))
+            self._show_note(text, ok=True)
+        else:
+            reason = note or i18n.t("причина не указана")
+            self._show_note(i18n.t("Отмена не выполнена: {v0}", v0=reason), ok=False)
+        self._update_controls()
+
+    def keyPressEvent(self, event):  # noqa: N802 — имя из Qt
+        if event.matches(QKeySequence.Undo) or (
+            event.modifiers() & Qt.ControlModifier and event.key() == Qt.Key_Z
+        ):
+            self._undo_selected()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # -- копирование: строка записи или путь к файлу --------------------------
     def _copy(self, text: str) -> str:
@@ -171,6 +323,8 @@ class JournalDialog(QDialog):
         menu.exec_(self.list.viewport().mapToGlobal(pos))
 
     def _clear(self):
+        if self._undo_busy:
+            return
         if not gd_dialog.confirm(
             self,
             i18n.t("Очистить журнал"),

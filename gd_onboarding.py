@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (  # noqa: E402
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
 )
 
@@ -51,6 +52,7 @@ class FirstRunDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(i18n.t("Gammadrilon — первый запуск"))
         self.setMinimumWidth(460)
+        self.resize(580, 500)
         self.startup_fn = startup_fn
         self._diag_worker = None
 
@@ -64,8 +66,14 @@ class FirstRunDialog(QDialog):
 
         body = QLabel(i18n.t(INTRO_SOURCE))
         body.setWordWrap(True)
-        body.setObjectName("Hint")
-        root.addWidget(body)
+        # На маленьком экране или после раскрытия диагностики последний абзац
+        # с условиями доступа должен оставаться доступен для чтения.
+        body.setObjectName("PageSub")
+        intro = QScrollArea()
+        intro.setFrameShape(QScrollArea.NoFrame)
+        intro.setWidgetResizable(True)
+        intro.setWidget(body)
+        root.addWidget(intro, 1)
 
         self.chk = QCheckBox(i18n.t("Больше не показывать"))
         self.chk.setChecked(True)
@@ -90,12 +98,8 @@ class FirstRunDialog(QDialog):
 
         # Проверка окружения прямо здесь: на чужом ПК это первый вопрос —
         # «почему у меня не так», и ответ лучше показать фактами
-        diag_row = QHBoxLayout()
         self.btn_diag = QPushButton(i18n.t("Проверить окружение"))
         self.btn_diag.clicked.connect(self._run_diag)
-        diag_row.addWidget(self.btn_diag)
-        diag_row.addStretch(1)
-        root.addLayout(diag_row)
 
         self.diag = QPlainTextEdit()
         self.diag.setReadOnly(True)
@@ -104,6 +108,7 @@ class FirstRunDialog(QDialog):
         root.addWidget(self.diag)
 
         row = QHBoxLayout()
+        row.addWidget(self.btn_diag)
         row.addStretch(1)
         ok = QPushButton(i18n.t("Понятно"))
         ok.setObjectName("PrimaryButton")

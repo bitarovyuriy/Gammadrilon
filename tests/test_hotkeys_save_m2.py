@@ -39,7 +39,7 @@ import gd_hotkeys_ui as ui  # noqa: E402
 # из-за границы слова.
 INFORMAL_ADDRESS = re.compile(
     r"\b(?:нажми|забудь|отметь|проверь|посмотри|выбери|укажи|введи|"
-    r"подожди|попробуй|перезапусти|сохрани|верни|"
+    r"подожди|попробуй|перезапусти|сохрани|верни|выйди|подтверди|обнови|разреши|измени|"
     r"ты|тебе|тебя|твой|твоя|твою|твои|твоё)\b",
     re.IGNORECASE,
 )
@@ -54,7 +54,9 @@ def _literal_strings(name: str) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("name", ["gd_hotkeys_ui.py", "gd_rules_ui.py"])
+@pytest.mark.parametrize("name", ["gd_hotkeys_ui.py", "gd_rules_ui.py", "gd_modes_ui.py",
+                                  "gd_session_ui.py", "gd_autoprofiles.py", "gd_utils_ui.py",
+                                  "gd_changes.py", "gd_devices.py", "gd_palette.py"])
 def test_visible_strings_use_formal_address(name):
     bad = [text for text in _literal_strings(name) if INFORMAL_ADDRESS.search(text)]
     assert not bad, f"{name}: остались обращения на «ты»: {bad[:3]}"

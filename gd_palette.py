@@ -93,30 +93,32 @@ class CommandPalette(QDialog):
 
     # -- сборка команд -----------------------------------------------------
     def _collect(self):
+        from gd_gamma_ui import gamma_action
+
         mw = self.mw
         # i18n: skip-start — поисковые ключи палитры: не отображаются, содержат слова
         # обоих языков (RU/EN), чтобы фильтр находил команды на любом языке ввода.
         cmds = [
             (i18n.t("pal.cpu_eco"), "cpu power eco энергосбережение тихий профиль",
-             lambda: mw.on_cpu_profile("eco")),
+             lambda: mw.on_cpu_profile("eco", source=i18n.t("tray.palette"))),
             (i18n.t("pal.cpu_normal"), "cpu power normal обычный базовый профиль",
-             lambda: mw.on_cpu_profile("normal")),
+             lambda: mw.on_cpu_profile("normal", source=i18n.t("tray.palette"))),
             (i18n.t("pal.cpu_boost"), "cpu power boost максимум производительность профиль",
-             lambda: mw.on_cpu_profile("boost")),
+             lambda: mw.on_cpu_profile("boost", source=i18n.t("tray.palette"))),
             (i18n.t("pal.cpu_restore"), "cpu power restore откат сброс схема",
-             lambda: mw.on_cpu_profile("restore")),
+             lambda: mw.on_cpu_profile("restore", source=i18n.t("tray.palette"))),
             (i18n.t("pal.gpu_quiet"), "gpu quiet тихий 150 лимит профиль",
-             lambda: mw.on_gpu_profile("quiet")),
+             lambda: mw.on_gpu_profile("quiet", source=i18n.t("tray.palette"))),
             (i18n.t("pal.gpu_default"), "gpu default дефолт номинал профиль",
-             lambda: mw.on_gpu_profile("default")),
+             lambda: mw.on_gpu_profile("default", source=i18n.t("tray.palette"))),
             (i18n.t("pal.gpu_game"), "gpu game игровой профиль",
-             lambda: mw.on_gpu_profile("game")),
+             lambda: mw.on_gpu_profile("game", source=i18n.t("tray.palette"))),
             (i18n.t("pal.gpu_max"), "gpu max максимум профиль",
-             lambda: mw.on_gpu_profile("max")),
+             lambda: mw.on_gpu_profile("max", source=i18n.t("tray.palette"))),
             (i18n.t("pal.gpu_restore"), "gpu restore откат лимит сброс",
-             lambda: mw.on_gpu_profile("restore")),
+             lambda: mw.on_gpu_profile("restore", source=i18n.t("tray.palette"))),
             (i18n.t("pal.perf_toggle"), "performance toggle boost eco ограничение производительность переключить",
-             lambda: mw._on_perf_toggle()),
+             lambda: mw._on_perf_toggle(source=i18n.t("tray.palette"))),
             (i18n.t("pal.open_home"), "home главный старт экран виджеты плитки dashboard start",
              lambda: self._open_tab_key("tab.home")),
             (i18n.t("pal.open_gamma"), "open tab gamma гамма цвет окно",
@@ -148,7 +150,7 @@ class CommandPalette(QDialog):
             (i18n.t("pal.journal"), "journal log журнал история что произошло",
              lambda: mw.open_journal()),
             (i18n.t("pal.reset_gamma"), "reset gamma сброс гамма",
-             lambda: mw.reset_all()),
+             lambda: gamma_action(mw, i18n.t("tray.palette"), mw.reset_all)),
             (i18n.t("pal.stop_crane"), "stop crane reset everything сброс стоп кран вернуть всё как было откат",
              lambda: mw.stop_crane()),
             # поиск по настройкам: команда открывает вкладку и ставит фокус в поле
@@ -302,11 +304,11 @@ class CommandPalette(QDialog):
             self.list.setCurrentRow(0)
         else:
             # пустое состояние честное: палитра не молчит, а говорит, почему пусто
-            empty = QListWidgetItem(i18n.t("Ничего не найдено — измени запрос"))
+            empty = QListWidgetItem(i18n.t("Ничего не найдено — измените запрос"))
             empty.setFlags(Qt.NoItemFlags)
             empty.setForeground(QBrush(QColor(th.MUTED)))
             self.list.addItem(empty)
-            self.hint.setText(i18n.t("Ничего не найдено — измени запрос"))
+            self.hint.setText(i18n.t("Ничего не найдено — измените запрос"))
 
     def _run_current(self):
         it = self.list.currentItem()

@@ -165,6 +165,10 @@ def test_quiet_hour_waits_for_cpu_and_gamma(monkeypatch):
     import gd_toast
     import gd_journal
 
+    import gd_power
+    state = {"active_scheme": "eco-clone", "clone_scheme": "eco-clone", "profile": "eco",
+             "values": {k: {"ac": v, "dc": v} for k, v in gd_power.PROFILES["eco"].items()}}
+    monkeypatch.setattr(gd_power, "state_snapshot", lambda: state)
     jobs, gamma = [], []
     monkeypatch.setattr(gd_bg, "submit", lambda fn, done, **kw: jobs.append((fn, done)))
     monkeypatch.setattr(gd_profiles, "save_quiet", lambda value: True)
@@ -181,6 +185,14 @@ def test_quiet_hour_waits_for_cpu_and_gamma(monkeypatch):
     assert not toast.called
     gamma[0](True)
     assert toast.called
+    # Компаньон ответил «ok», но схема не активна: это не успех.
+    toast.reset_mock()
+    state.clear()
+    main.MainWindow._quiet_change(window, {}, {"brightness": 0.5, "contrast": 1, "gamma": 1,
+                                               "temperature": 6500}, True)
+    gamma[1](True)
+    jobs[1][1](jobs[1][0]())
+    assert not toast.called and window._report_failure.called
 
 
 def test_boost_click_only_submits(monkeypatch):
@@ -270,6 +282,9 @@ def test_display_change_reprobes_ddc(monkeypatch):
 
     msg = wintypes.MSG()
     msg.message = 0x007E  # WM_DISPLAYCHANGE
-    window = NS(_refresh_ddc=Mock())
-    main.MainWindow.nativeEvent(window, b"windows_generic_MSG", ctypes.addressof(msg))
-    window._refresh_ddc.assert_called_once()
+    window = Mock(_hz_busy=False, _change_locked=False)
+    for busy in (False, True):
+        window._hz_busy = busy
+        main.MainWindow.nativeEvent(window, b"windows_generic_MSG", ctypes.addressof(msg))
+        window._refresh_ddc.assert_called_once()
+        window._start_hz_probe.assert_called_once()

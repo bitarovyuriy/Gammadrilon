@@ -10,9 +10,9 @@
 ; как действие зловреда, а виноватым окажется установщик Gammadrilon.
 
 #define AppName "Gammadrilon"
-; Версия приходит из build_release.ps1 (/DAppVersion=...), здесь — запасная.
+; Версию передаёт build_release.ps1 из APP_VERSION. Не подставлять номер старой сборки.
 #ifndef AppVersion
-  #define AppVersion "3.6.6"
+  #error Run build_release.ps1 or pass /DAppVersion to ISCC.
 #endif
 #define AppExe "Gammadrilon.exe"
 #define AppId "{{8F9E4A21-5B3C-4D1E-9A77-2C6F8B1D0E3A}"
@@ -23,7 +23,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 ; версия в метаданных setup.exe: без неё «Свойства → Подробно» пустые
-VersionInfoVersion={#AppVersion}.0.0
+VersionInfoVersion={#AppVersion}
 AppPublisher=Gammadrilon
 AppPublisherURL=https://github.com/bitarovyuriy/Gammadrilon
 AppSupportURL=https://github.com/bitarovyuriy/Gammadrilon
@@ -54,8 +54,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; Портативная сборка целиком: exe + _internal. presets.json и журнал лежат
-; в ProgramData и установкой не затрагиваются.
+; В установку идут exe и _internal без профиля и журнала пользователя.
 Source: "..\dist\Gammadrilon\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

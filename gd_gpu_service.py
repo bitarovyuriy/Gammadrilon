@@ -395,11 +395,11 @@ def _snapshot_status() -> dict:
 _zapret_pid: int | None = None
 
 
-def _zapret_start(path: str, argv: list, log: str, note: str):
+def _zapret_start(path: str, argv: list, log: str, note: str, strategy: str = ""):
     global _zapret_pid
     import gd_zapret
 
-    ok, res = gd_zapret.start_winws(path, argv, log, note)
+    ok, res = gd_zapret.start_winws(path, argv, log, note, strategy)
     if ok:
         _zapret_pid = int(res["pid"])
     return ok, res
@@ -437,12 +437,12 @@ def _zapret_adopt(pid: int):
     try:
         proc = psutil.Process(int(pid))
         name = proc.name()
-        if (name or "").lower() != "winws.exe":
-            return False, i18n.t("PID {v0} — это {v1}, а не winws.exe", v0=pid, v1=name or '?')
+        if (name or "").lower() not in ("winws.exe", "winws2.exe"):
+            return False, i18n.t("PID {v0} — это {v1}, а не процесс zapret", v0=pid, v1=name or '?')
         argv = proc.cmdline()
     except (psutil.Error, ValueError) as exc:
         return False, i18n.t("не удалось прочитать командную строку: {v0}", v0=exc)
-    if argv and argv[0].lower().endswith("winws.exe"):
+    if argv and Path(argv[0]).name.lower() in ("winws.exe", "winws2.exe"):
         argv = argv[1:]
     return True, {"argv": argv}
 
@@ -656,7 +656,7 @@ def _handle(obj: dict) -> dict:
     if cmd == "zapret_start":
         ok, res = _zapret_start(
             obj.get("path") or "", obj.get("argv") or [],
-            obj.get("log") or "", obj.get("note") or "")
+            obj.get("log") or "", obj.get("note") or "", obj.get("strategy") or "")
         return {"ok": ok, "data": res if ok else None, "error": None if ok else res}
     if cmd == "zapret_stop":
         ok, msg = _zapret_stop(int(obj.get("pid") or 0))

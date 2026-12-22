@@ -216,7 +216,10 @@ class ExtraPanel(QWidget):
     def refresh(self):
         ms = gd_extra.timer_ms()
         self.lbl_timer.setText(i18n.t("сейчас: {v0} мс", v0=ms) if ms else i18n.t("н/д"))
-        self.lbl_paths.setText(gd_paths.mode_note())
+        # Длинный путь без пробелов раздвигал сразу все вкладки «Утилит».
+        note = gd_paths.mode_note()
+        self.lbl_paths.setToolTip(note)
+        self.lbl_paths.setText(re.sub(r"([/\\])", r"\1" + "\u200b", note))
         q = gd_profiles.load_quiet()
         self.chk_quiet.blockSignals(True)
         self.ed_start.blockSignals(True)
@@ -532,6 +535,14 @@ class ExtraPanel(QWidget):
         # умеет проверить чужой файл по структуре умолчаний.
         apply_settings = getattr(self.host, "import_app_settings", None) if self.host is not None else None
         ok, msg = gd_profiles.import_all(path, apply_settings=apply_settings)
+        if ok and getattr(self.host, "_autoclean", None) is not None:
+            self.host._autoclean.reload()
+            page = getattr(self.host, "_utils_page", None)
+            if page is not None:
+                page._load_auto()
+                rules = page.section_widget("rules")
+                if rules is not None and hasattr(rules, "reload"):
+                    rules.reload()
         self._set_status(self.lbl_prof, msg, ok=ok)
         if ok:
             self.refresh()

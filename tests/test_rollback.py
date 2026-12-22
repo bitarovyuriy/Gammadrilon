@@ -93,8 +93,10 @@ def test_describe_lists_changes(monkeypatch, tmp_path):
     assert gd_rollback.describe(None) == ""
 
 
-@pytest.mark.parametrize("saved_hertz", [60, {"hz": 60}])
-def test_refresh_restore_preserves_snapshot_until_success(monkeypatch, tmp_path, saved_hertz):
+@pytest.mark.parametrize(("saved_hertz", "persist"), [
+    (60, True), ({"hz": 60}, True), ({"hz": 60, "temporary": True}, False),
+])
+def test_refresh_restore_preserves_snapshot_until_success(monkeypatch, tmp_path, saved_hertz, persist):
     from main import MainWindow, gd_hz
 
     use_tmp(monkeypatch, tmp_path)
@@ -102,22 +104,23 @@ def test_refresh_restore_preserves_snapshot_until_success(monkeypatch, tmp_path,
     data = gd_rollback.load()
     calls = []
 
-    def rejected(device, rate):
-        calls.append((device, rate))
+    def rejected(device, rate, *, persist=True):
+        calls.append((device, rate, persist))
         return False, "rejected"
 
     monkeypatch.setattr(gd_hz, "set_refresh", rejected)
     assert MainWindow._restore_saved_hz(data) == (False, "rejected")
-    assert calls == [(None, 60)]
+    assert calls == [(None, 60, persist)]
     assert gd_rollback.load() == data
 
-    def accepted(device, rate):
-        calls.append((device, rate))
+    def accepted(device, rate, *, persist=True):
+        calls.append((device, rate, persist))
         return True, "restored"
 
     monkeypatch.setattr(gd_hz, "set_refresh", accepted)
+    monkeypatch.setattr(gd_hz, "refresh_rate", lambda: 60)
     assert MainWindow._restore_saved_hz(data) == (True, "restored")
-    assert calls == [(None, 60), (None, 60)]
+    assert calls == [(None, 60, persist)] * 2
     assert gd_rollback.load() == {k: v for k, v in data.items() if k != "hz"}
 
 

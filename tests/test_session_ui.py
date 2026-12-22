@@ -1,0 +1,159 @@
+"""Один поток действий: профили поверх ручного режима, предпросмотр и история."""
+from copy import deepcopy
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+
+import main
+import gd_bg
+import gd_journal
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    import gd_session_ui as ui
+    import gd_changes as changes
+    state = {"hz": 60, "ddc": changes.Light(None, 37), "cpu": "normal", "gpu": "default",
+             "gamma": changes.Color({None: "actual"}, (1.17, 1.04, .9, 6200, 9))}
+    jobs = []
+    timer = Mock()
+    clock = [1.0]
+    monkeypatch.setattr(ui, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ui, "QTimer", lambda *_: timer)
+    monkeypatch.setattr(gd_journal, "journal_path", lambda: tmp_path / "history.jsonl")
+    monkeypatch.setattr(gd_bg, "submit", lambda fn, done, **kw: jobs.append((fn, done)) or object())
+    monkeypatch.setattr(changes, "summary", lambda d: str(d))
+
+    class Ports:
+        def read(self, key):
+            return state[key]
+
+        def prepare(self, key, value, before):
+            if key == "gamma" and isinstance(value, tuple):
+                return changes.Color({None: value}, value)
+            if key == "ddc" and isinstance(value, int):
+                return changes.Light(None, value)
+            return 144 if value == "max" else value
+
+        def write(self, key, value, before):
+            state[key] = value
+            return value
+
+    def drain():
+        for _ in range(10):
+            if not jobs:
+                return
+            fn, done = jobs.pop(0)
+            done(fn())
+        pytest.fail("action did not settle")
+
+    cfg = deepcopy(main.DEFAULT_CONFIG)
+    cfg["settings"]["mode_apps"] = [{"exe": "sample.exe", "mode_id": "game"}]
+    host = NS(config=cfg, is_quitting=False, set_status=Mock(), tabs=Mock(),
+              _power_page=NS(_mutation_busy=lambda: False), _gpu_page=NS(),
+              _save_config=Mock(), _auto_prev_hz=None, _auto_prev_index=None,
+              _auto_profile_tick=Mock(), _ddc_timer=NS(isActive=lambda: False),
+              gamma_animation_timer=NS(isActive=lambda: False))
+    session = ui.Session(host)
+    monkeypatch.setattr(session, "ports", lambda **kw: Ports())
+    monkeypatch.setattr(session, "sync", Mock())
+    monkeypatch.setattr(session, "notify", Mock())
+    host.changes = session
+    return NS(s=session, host=host, state=state, original=state.copy(), drain=drain, clock=clock, jobs=jobs, timer=timer)
+
+
+def test_mode_preview_timeout_never_commits_or_overwrites_newer_values(rig):
+    x = rig
+    assert x.s.mode("night", preview=True)
+    assert not x.s.mode("edit")
+    x.drain()
+    assert x.s.preview and x.host._change_locked and x.state["ddc"].level == 25
+    assert not x.host._save_config.called and not gd_journal.recent()
+    x.clock[0] += 16
+    x.s.tick()
+    x.drain()
+    assert x.state == x.original and not x.host._change_locked and not x.s.preview
+    assert x.s.uid == "normal" and not x.host._save_config.called
+
+
+def test_confirmation_after_deadline_also_rolls_back(rig):
+    assert rig.s.mode("game", preview=True)
+    rig.drain()
+    rig.clock[0] += 17
+    rig.s.confirm()
+    rig.drain()
+    assert rig.state == rig.original and rig.s.uid == "normal"
+
+
+def test_manual_mode_survives_app_and_normal_restores_manual_screen(rig):
+    x = rig
+    assert x.s.mode("night", preview=True)
+    x.drain()
+    x.s.confirm()
+    x.drain()
+    night = x.state.copy()
+    assert x.s.uid == "night" and not x.host._change_locked
+    assert x.s.focus("SAMPLE.EXE")
+    x.drain()
+    assert x.s.uid == "game" and x.state["hz"] == 144
+    assert x.s.focus("sample.exe") and not x.jobs
+    x.s.focus("desktop.exe")
+    x.drain()
+    assert x.state == night and x.s.uid == "night"
+    assert x.s.mode("normal")
+    x.drain()
+    assert x.state == x.original and x.s.uid == "normal"
+    assert any("sample.exe" in e["source"].lower() and e["before"] and e["after"] for e in gd_journal.recent())
+
+
+def test_focus_does_not_leave_game_on_when_next_app_mode_is_unavailable(rig):
+    x = rig
+    settings = x.host.config["settings"]
+    settings["modes"] = [{"id": "cut", "name": "Cut", "gamma": "deleted"}]
+    settings["mode_apps"].append({"exe": "editor.exe", "mode_id": "cut"})
+    x.host._auto_profile_tick.side_effect = lambda: x.s.focus("editor.exe")
+    assert x.s.focus("sample.exe")
+    x.drain()
+    assert x.state["hz"] == 144
+    assert x.s.focus("editor.exe")
+    x.drain()
+    assert x.state == x.original and not x.s.auto.exe
+    assert not x.host._change_locked
+
+
+def test_history_undo_verifies_state_before_writing_and_consumes_identity(rig):
+    x = rig
+    assert x.s.mode("game")
+    x.drain()
+    entry = gd_journal.recent()[0]
+    assert x.s.can_undo(entry) and not x.s.can_undo({**entry, "target": "renamed"})
+    done = Mock()
+    x.state["hz"] = 75
+    x.s.undo(entry, done)
+    x.drain()
+    assert done.call_count == 1 and not done.call_args.args[0]
+    assert x.state["hz"] == 75 and x.state["gamma"] == x.original["gamma"]
+    assert not x.s.can_undo(entry)
+
+
+def test_return_on_quit_covers_preview_and_confirmed_modes(rig):
+    x = rig
+    assert x.s.mode("night")
+    x.drain()
+    assert x.s.mode("game", preview=True)
+    x.drain()
+    assert x.s.restore_on_exit() == []
+    assert x.state == x.original
+
+
+def test_manual_change_is_not_rolled_back_by_older_mode(rig):
+    x = rig
+    assert x.s.mode("night")
+    x.drain()
+    old = x.state["ddc"]
+    x.state["ddc"] = type(old)(None, 42)
+    x.s.record("ddc", {"ddc": old}, {"ddc": x.state["ddc"]}, "DDC", "UI")
+    x.s.mode("normal")
+    x.drain()
+    assert x.state["ddc"].level == 42 and x.state["cpu"] == x.original["cpu"]

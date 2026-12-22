@@ -1,14 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Вкладка «Обход DPI» — контроллер zapret-discord-youtube (ТЗ 8, уровень A).
+"""Интерфейс управления внешним комплектом Flowseal zapret.
 
-Gammadrilon не форкает и не встраивает zapret: папка остаётся внешней и
-обновляется автором. Мы «осваиваем» стратегии (запуск general*.bat → захват
-argv winws.exe → кэш) и дальше включаем/выключаем winws.exe напрямую —
-без cmd.exe, с контролем статуса и stdout, точным убийством по PID.
-
-Привилегированные операции идут через общий elevated-хелпер
-(`gd_gpu_service.py`, команды zapret_*); чтение состояния — без прав.
-"""
+Поддерживаются winws.exe и winws2.exe, стратегии, процесс, служба и обновление.
+Папка zapret остаётся внешней; обнаруженный чужой процесс не останавливается
+без решения пользователя."""
 from __future__ import annotations
 
 import os
@@ -150,29 +145,27 @@ class ZapretWidget(QWidget):
                    "Gammadrilon — контроллер и UI, обновления приходят "
                    "от автора zapret. Путь — без кириллицы."),
         )
-        prow = QHBoxLayout()
         self.lbl_path = ElidedPathLabel(i18n.t("не выбрана"))
-        self.lbl_path.setObjectName("Value")
+        self.lbl_path.setObjectName("SensorValue")
         self.lbl_path.setToolTip("")
-        prow.addWidget(self.lbl_path, 1)
         self.btn_pick = QPushButton(i18n.t("Выбрать папку…"))
         self.btn_pick.setObjectName("Segment")
         self.btn_pick.clicked.connect(self._pick_path)
-        prow.addWidget(self.btn_pick)
         self.btn_open = QPushButton(i18n.t("Открыть папку"))
         self.btn_open.setObjectName("Segment")
         self.btn_open.clicked.connect(self._open_folder)
-        path_actions = QVBoxLayout()
+        path_actions = QHBoxLayout()
+        path_actions.addWidget(self.btn_pick)
         path_actions.addWidget(self.btn_open)
         # видна только когда путь не-ASCII: тогда winws.exe может не стартовать
         self.btn_move = QPushButton(i18n.t("Перенести в C:\\Tools\\zapret"))
         self.btn_move.setObjectName("Segment")
         self.btn_move.clicked.connect(self._move_ascii)
         self.btn_move.setVisible(False)
-        path_actions.addWidget(self.btn_move)
         path_actions.setAlignment(Qt.AlignLeft)
-        lay.addLayout(prow)
+        lay.addWidget(self.lbl_path)
         lay.addLayout(path_actions)
+        lay.addWidget(self.btn_move, 0, Qt.AlignLeft)
         self.lbl_path_note = QLabel("")
         self.lbl_path_note.setObjectName("Hint")
         self.lbl_path_note.setWordWrap(True)
@@ -188,18 +181,19 @@ class ZapretWidget(QWidget):
                    "стратегии *.user.bat."),
         )
         self.lbl_version = QLabel(i18n.t("—"))
-        self.lbl_version.setObjectName("Value")
+        self.lbl_version.setObjectName("SensorValue")
+        self.lbl_version.setWordWrap(True)
         lay_upd.addWidget(self.lbl_version)
         self.lbl_update_note = QLabel("")
         self.lbl_update_note.setObjectName("Hint")
         self.lbl_update_note.setWordWrap(True)
         lay_upd.addWidget(self.lbl_update_note)
         urow = QGridLayout()
-        self.btn_upd_check = QPushButton(i18n.t("Проверить"))
+        self.btn_upd_check = QPushButton(i18n.t("Проверить сейчас"))
         self.btn_upd_check.setObjectName("Segment")
         self.btn_upd_check.clicked.connect(self._update_check)
         urow.addWidget(self.btn_upd_check, 0, 0)
-        self.btn_upd_apply = QPushButton(i18n.t("Обновить"))
+        self.btn_upd_apply = QPushButton(i18n.t("Обновить zapret"))
         self.btn_upd_apply.setObjectName("PrimaryButton")
         self.btn_upd_apply.clicked.connect(self._update_apply)
         urow.addWidget(self.btn_upd_apply, 0, 1)
@@ -218,12 +212,12 @@ class ZapretWidget(QWidget):
         # --- служба ---------------------------------------------------------
         card_srv, lay_srv = make_card(
             i18n.t("СЛУЖБА ZAPRET"),
-            i18n.t("Штатный автозапуск обхода без service.bat: служба Windows "
-                   "поднимает winws.exe выбранной стратегией при входе в "
-                   "систему. Управление требует прав администратора."),
+            i18n.t("Служба Windows запускает выбранную стратегию zapret при входе "
+                   "в систему. Управление требует прав администратора."),
         )
         self.lbl_service = QLabel(i18n.t("—"))
-        self.lbl_service.setObjectName("Value")
+        self.lbl_service.setObjectName("SensorValue")
+        self.lbl_service.setWordWrap(True)
         lay_srv.addWidget(self.lbl_service)
         self.lbl_service_note = QLabel("")
         self.lbl_service_note.setObjectName("Hint")
@@ -247,7 +241,7 @@ class ZapretWidget(QWidget):
         self.btn_svc_restart.clicked.connect(lambda: self._service_action("restart"))
         srow.addWidget(self.btn_svc_restart, 1, 1)
         self.btn_svc_remove = QPushButton(i18n.t("Удалить"))
-        self.btn_svc_remove.setObjectName("Segment")
+        self.btn_svc_remove.setObjectName("DangerButton")
         self.btn_svc_remove.clicked.connect(lambda: self._service_action("remove"))
         srow.addWidget(self.btn_svc_remove, 2, 0)
         srow.setColumnStretch(2, 1)
@@ -258,11 +252,13 @@ class ZapretWidget(QWidget):
         card2, lay2 = make_card(
             i18n.t("СОСТОЯНИЕ"),
             i18n.t("ВЫКЛЮЧЕНО / РАБОТАЕТ (наша стратегия, PID и аптайм) / "
-                   "внешний winws.exe, который Gammadrilon не трогает "
+                   "внешний процесс zapret, который Gammadrilon не трогает "
                    "без решения."),
         )
         self.lbl_state = QLabel(i18n.t("—"))
-        self.lbl_state.setObjectName("Value")
+        self.lbl_state.setObjectName("RowValue")
+        self.lbl_state.setWordWrap(True)
+        self.lbl_state.setTextFormat(Qt.PlainText)
         lay2.addWidget(self.lbl_state)
         self.lbl_detail = QLabel("")
         self.lbl_detail.setObjectName("Hint")
@@ -328,8 +324,8 @@ class ZapretWidget(QWidget):
         card3, lay3 = make_card(
             i18n.t("СТРАТЕГИИ"),
             i18n.t("Список — файлы general*.bat в корне папки. «Освоение» "
-                   "один раз ловит аргументы winws.exe; дальше запуск "
-                   "идёт напрямую — без cmd.exe, с контролем статуса и вывода."),
+                   "читает параметры стратегии; далее запуск идёт напрямую "
+                   "с контролем статуса и вывода."),
         )
         self.list = QListWidget()
         self.list.setFixedHeight(210)
@@ -424,11 +420,12 @@ class ZapretWidget(QWidget):
         # --- журнал winws ---------------------------------------------------
         card5, lay5 = make_card(
             i18n.t("ЖУРНАЛ WINWS"),
-            i18n.t("Последние строки вывода winws.exe — при прямом "
+            i18n.t("Последние строки вывода процесса zapret — при прямом "
                    "запуске. WinDivert и стратегия пишут сюда же."),
         )
         self.lbl_journal = QLabel("")
         self.lbl_journal.setObjectName("Hint")
+        self.lbl_journal.setWordWrap(True)
         lay5.addWidget(self.lbl_journal)
         self.txt_log = QPlainTextEdit()
         self.txt_log.setReadOnly(True)
@@ -572,13 +569,24 @@ class ZapretWidget(QWidget):
         ours_external = bool(ours.get("external"))
         svc = snap.get("service_zapret") == "RUNNING"
         foreign = [p for p in (snap.get("foreign") or []) if p.get("pid") != our_pid]
-        if foreign and not svc:
+        if foreign:
             return {"ok": False, "error": i18n.t(
-                "Обход запущен чужим winws.exe. Возьмите его под управление "
-                "или остановите, иначе обновление не сможет заменить папку.")}
+                "Обход запущен чужим процессом zapret (PID {v0}). Возьмите его под управление "
+                "или остановите, иначе обновление не сможет заменить папку.", v0=foreign[0].get("pid"))}
+        if our_pid and ours_external:
+            return {"ok": False, "error": i18n.t(
+                "Остановите внешний процесс zapret перед обновлением.")}
         old_argv = list(ours.get("argv") or [])
-        strategy = (snap.get("service_strategy") or gd_zapret.service_registry_strategy()
-                    or ours.get("strategy") or self._remembered_strategy())
+        if svc:
+            strategy = snap.get("service_strategy") or gd_zapret.service_registry_strategy()
+        else:
+            strategy = ours.get("strategy") or self._remembered_strategy()
+        if (svc or (our_pid and not ours_external)) and not strategy:
+            return {"ok": False, "error": i18n.t(
+                "Не удалось определить стратегию работающего обхода.")}
+        if our_pid and not ours_external and not old_argv:
+            return {"ok": False, "error": i18n.t(
+                "Нет аргументов для восстановления работающего обхода.")}
 
         self._update_progress = i18n.t("проверка релиза")
         info = upd.check_updates(path, force=True, network_read=gd_bg.wait_network_read)
@@ -629,7 +637,8 @@ class ZapretWidget(QWidget):
                 client.call({"cmd": "zapret_service", "op": "start"}, timeout=90)
             elif our_pid and old_argv and not ours_external:
                 client.call({"cmd": "zapret_start", "path": path, "argv": old_argv,
-                             "log": gd_zapret.log_path(), "note": strategy}, timeout=60)
+                             "log": gd_zapret.log_path(), "note": strategy,
+                             "strategy": strategy or ""}, timeout=60)
             return {"ok": False, "error": res.get("error") or i18n.t("обновление не применилось")}
 
         restart_error = None
@@ -647,8 +656,6 @@ class ZapretWidget(QWidget):
                     restart_error = inst.get("error")
             else:
                 restart_error = recon.get("error")
-            if not restarted:
-                client.call({"cmd": "zapret_service", "op": "start"}, timeout=90)
         elif our_pid and strategy and not ours_external:
             recon = client.call({"cmd": "zapret_recon", "path": path,
                                  "strategy": strategy}, timeout=120)
@@ -656,7 +663,8 @@ class ZapretWidget(QWidget):
                 argv = recon["data"]["argv"]
                 gd_zapret.cache_put(path, strategy, argv)
                 started = client.call({"cmd": "zapret_start", "path": path, "argv": argv,
-                                       "log": gd_zapret.log_path(), "note": strategy},
+                                       "log": gd_zapret.log_path(), "note": strategy,
+                                       "strategy": strategy or ""},
                                       timeout=60)
                 if started.get("ok"):
                     gd_zapret.save_our_state(path, strategy, int(started["data"]["pid"]), argv)
@@ -665,6 +673,32 @@ class ZapretWidget(QWidget):
                     restart_error = started.get("error")
             else:
                 restart_error = recon.get("error")
+        if (svc or (our_pid and not ours_external)) and not restarted:
+            reason = restart_error or i18n.t("обход не запустился")
+            running = gd_zapret.processes()
+            if running:
+                return {"ok": False, "error": i18n.t(
+                    "Обновление не завершено: {v0}. Откат не выполнен: запущен процесс zapret (PID {v1}).",
+                    v0=reason, v1=running[0].get("pid"))}
+            rolled = client.call({"cmd": "zapret_update", "op": "rollback"}, timeout=300)
+            if not rolled.get("ok"):
+                return {"ok": False, "error": i18n.t(
+                    "Обновление не завершено: {v0}. Откат не удался: {v1}.",
+                    v0=reason, v1=rolled.get("error") or "?")}
+            if svc:
+                restored = client.call({"cmd": "zapret_service", "op": "start"}, timeout=90)
+            else:
+                restored = client.call({"cmd": "zapret_start", "path": path, "argv": old_argv,
+                                        "log": gd_zapret.log_path(), "note": strategy,
+                                        "strategy": strategy or ""}, timeout=60)
+                if restored.get("ok"):
+                    gd_zapret.save_our_state(path, strategy, int(restored["data"]["pid"]), old_argv)
+            if restored.get("ok"):
+                error = i18n.t("Обновление не завершено: {v0}. Прежняя версия восстановлена.", v0=reason)
+            else:
+                error = i18n.t("Обновление не завершено: {v0}. Прежняя версия восстановлена, "
+                               "но запуск не удался: {v1}.", v0=reason, v1=restored.get("error") or "?")
+            return {"ok": False, "error": error, "restarted": bool(restored.get("ok"))}
         try:
             zip_path.unlink(missing_ok=True)
         except OSError:
@@ -739,6 +773,10 @@ class ZapretWidget(QWidget):
         snap = gd_zapret.snapshot(path)
         svc = snap.get("service_zapret") == "RUNNING"
         ours = snap.get("ours") or {}
+        if snap.get("foreign"):
+            return {"ok": False, "error": i18n.t(
+                "Посторонний процесс zapret (PID {v0}) — сначала остановите его "
+                "или возьмите под управление.", v0=snap["foreign"][0].get("pid"))}
         client = self._ensure()
         stopped = {"ok": True}
         if svc:
@@ -774,7 +812,7 @@ class ZapretWidget(QWidget):
             gd_zapret.cache_put(path, strategy, argv)
             started = client.call({"cmd": "zapret_start", "path": path, "argv": argv,
                                    "log": gd_zapret.log_path(),
-                                   "note": strategy}, timeout=60)
+                                   "note": strategy, "strategy": strategy}, timeout=60)
             if started.get("ok"):
                 gd_zapret.save_our_state(path, strategy,
                                          int(started["data"]["pid"]), argv)
@@ -824,9 +862,9 @@ class ZapretWidget(QWidget):
             snap = gd_zapret.snapshot(path)
             ours_now = (snap.get("ours") or {}).get("pid")
             foreign = [p for p in (snap.get("foreign") or []) if p.get("pid") != ours_now]
-            if foreign and snap.get("service_zapret") != "RUNNING":
+            if foreign:
                 return {"ok": False, "error": i18n.t(
-                    "Посторонний winws.exe (PID {v0}) — сначала остановите его "
+                    "Посторонний процесс zapret (PID {v0}) — сначала остановите его "
                     "или возьмите под управление.", v0=foreign[0].get("pid"))}
             strategy = st["id"]
             argv = gd_zapret.cache_get(path, strategy)
@@ -889,7 +927,7 @@ class ZapretWidget(QWidget):
                 argv = gd_zapret.cache_get(path, st["id"]) or list(ours.get("argv") or [])
                 started = client.call({"cmd": "zapret_start", "path": path, "argv": argv,
                                        "log": gd_zapret.log_path(),
-                                       "note": st["name"]}, timeout=60)
+                                       "note": st["name"], "strategy": st["id"]}, timeout=60)
                 if started.get("ok"):
                     gd_zapret.save_our_state(path, st["id"], int(started["data"]["pid"]), argv)
         return res
@@ -1005,7 +1043,7 @@ class ZapretWidget(QWidget):
         закрытой вкладке — это молчание, а не отчёт.
         """
         pid = state.get("pid")
-        self._set_status(i18n.t("winws.exe завершился вне Gammadrilon."), ok=False)
+        self._set_status(i18n.t("Процесс zapret завершился вне Gammadrilon."), ok=False)
         gd_journal.record("zapret", state.get("strategy") or i18n.t("обход"),
                           before=i18n.t("работает (PID {v0})", v0=pid),
                           after=i18n.t("завершился вне приложения"),
@@ -1153,7 +1191,7 @@ class ZapretWidget(QWidget):
             if state is not None:
                 self._report_vanished(state)
             else:
-                self._set_status(i18n.t("winws.exe завершился вне Gammadrilon."), ok=False)
+                self._set_status(i18n.t("Процесс zapret завершился вне Gammadrilon."), ok=False)
             snap["our_stale"] = False
         if self.list.count() == 0:
             self._fill_strategies()
@@ -1196,6 +1234,7 @@ class ZapretWidget(QWidget):
         if warnings:
             notes.append(i18n.t("Предупреждение: {v0}", v0="; ".join(warnings)))
         self.lbl_path_note.setText("\n".join(notes))
+        self.lbl_path_note.setVisible(bool(notes))
         self.lbl_path_note.setStyleSheet(f"color: {th.WARN if errors else th.MUTED};")
         self.btn_open.setEnabled(bool(path) and os.path.isdir(path))
         self.btn_move.setVisible(gd_zapret.needs_ascii_move(path))
@@ -1226,6 +1265,7 @@ class ZapretWidget(QWidget):
             update_note.append(i18n.t("доступен откат к {v0}",
                                       v0=manifest.get("old_version") or "?"))
         self.lbl_update_note.setText("  ·  ".join(update_note))
+        self.lbl_update_note.setVisible(bool(update_note))
 
         # служба
         svc = {"installed": bool(snap.get("service_zapret") or snap.get("service_strategy")),
@@ -1263,7 +1303,7 @@ class ZapretWidget(QWidget):
             up = _fmt_uptime(_time.time() - started) if started else "—"
             label = i18n.t("РАБОТАЕТ: {v0}", v0=name)
             if ours.get("external"):
-                label = i18n.t("ПОД УПРАВЛЕНИЕМ: внешний winws.exe")
+                label = i18n.t("ПОД УПРАВЛЕНИЕМ: внешний процесс zapret")
             self.lbl_state.setText(f"{label}  ·  PID {ours.get('pid')}  ·  {up}")
             self.lbl_state.setStyleSheet(f"color: {th.INK};")
         elif service_running:
@@ -1272,7 +1312,8 @@ class ZapretWidget(QWidget):
             self.lbl_state.setStyleSheet(f"color: {th.INK};")
         elif foreign:
             self.lbl_state.setText(
-                i18n.t("ВНЕШНИЙ winws.exe (PID {v0})", v0=foreign[0]["pid"]))
+                i18n.t("ВНЕШНИЙ {v0} (PID {v1})",
+                       v0=foreign[0].get("name") or "zapret", v1=foreign[0]["pid"]))
             self.lbl_state.setStyleSheet(f"color: {th.WARN};")
         else:
             self.lbl_state.setText(i18n.t("ВЫКЛЮЧЕНО"))
@@ -1298,7 +1339,7 @@ class ZapretWidget(QWidget):
         self.btn_ignore.setVisible(show_conflict)
         if show_conflict:
             self.lbl_conflict.setText(i18n.t(
-                "Посторонний winws.exe (PID {v0}) — вероятно, запущен "
+                "Посторонний процесс zapret (PID {v0}) — вероятно, запущен "
                 "вручную. Gammadrilon молча его не трогает: его можно взять "
                 "под управление (прочитаю аргументы и смогу останавливать) "
                 "или оставить как есть.", v0=foreign[0]["pid"]))
@@ -1551,7 +1592,8 @@ class ZapretWidget(QWidget):
             gd_zapret.cache_put(path, st["id"], argv)
             recon = True
         res = client.call({"v": 1, "cmd": "zapret_start", "path": path, "argv": argv,
-                           "log": gd_zapret.log_path(), "note": st["name"]}, timeout=40)
+                           "log": gd_zapret.log_path(), "note": st["name"],
+                           "strategy": st["id"]}, timeout=40)
         if not res.get("ok"):
             gd_zapret.cache_drop(path, st["id"])     # «при падении запуска» (ТЗ 8.2, п.5)
             return {"ok": False, "stage": i18n.t("запуск"), "error": res.get("error")}
@@ -1645,7 +1687,7 @@ class ZapretWidget(QWidget):
         if not pid:
             self._set_status(i18n.t("Нечего останавливать."))
             return
-        self._set_status(i18n.t("Останавливаю winws.exe (PID {v0})…", v0=pid))
+        self._set_status(i18n.t("Останавливаю процесс zapret (PID {v0})…", v0=pid))
         self._worker = gd_bg.submit(lambda: self._job_stop(pid), self._off_done, parent=self)
         self._render()
 
@@ -1707,7 +1749,8 @@ class ZapretWidget(QWidget):
         remembered = True
         if was_running:
             res2 = client.call({"v": 1, "cmd": "zapret_start", "path": path, "argv": argv,
-                                "log": gd_zapret.log_path(), "note": st["name"]}, timeout=40)
+                                "log": gd_zapret.log_path(), "note": st["name"],
+                                "strategy": st["id"]}, timeout=40)
             if not res2.get("ok"):
                 return {"ok": False, "error": res2.get("error")}
             pid = int(res2["data"]["pid"])
@@ -1774,7 +1817,7 @@ class ZapretWidget(QWidget):
         if not foreign:
             return
         pid = foreign[0]["pid"]
-        self._set_status(i18n.t("Читаю аргументы winws.exe (PID {v0})…", v0=pid))
+        self._set_status(i18n.t("Читаю аргументы процесса zapret (PID {v0})…", v0=pid))
         self._worker = gd_bg.submit(lambda: self._job_adopt(pid), self._adopt_done, parent=self)
         self._render()
 
@@ -1789,13 +1832,13 @@ class ZapretWidget(QWidget):
 
     def _adopt_done(self, res):
         if isinstance(res, dict) and res.get("ok"):
-            gd_journal.record("zapret", i18n.t("внешний winws.exe"),
+            gd_journal.record("zapret", i18n.t("внешний процесс zapret"),
                               before=i18n.t("вне управления"),
                               after=i18n.t("под управлением"),
                               why=i18n.t("решение пользователя"))
             note, ok = self._remembered_note(res)
             self._set_status(i18n.t(
-                "Внешний winws.exe взят под управление — его можно остановить "
+                "Внешний процесс zapret взят под управление — его можно остановить "
                 "кнопкой «Выключить».") + note, ok=ok)
         else:
             err = (res or {}).get("error") if isinstance(res, dict) else str(res)
@@ -1839,10 +1882,18 @@ class ZapretWidget(QWidget):
         self._snap["game_filter"] = msg
         self._gen += 1
         if self._snap.get("service_zapret") == "RUNNING" and not self._snap.get("ours"):
-            self._set_status(i18n.t("GameFilter: {v0} — перезапускаю службу…", v0=msg))
-            self._worker = gd_bg.submit(
-                lambda: self._job_service("restart", path, None),
-                self._service_done, parent=self)
+            sid = str(self._snap.get("service_strategy") or "")
+            if sid.lower().endswith(".bat"):
+                sid = sid[:-4]
+            st = self._strategy_by_id(sid)
+            if not st:
+                self._set_status(i18n.t(
+                    "GameFilter сохранён, но стратегия службы неизвестна — изменения не применены."), ok=False)
+            else:
+                self._set_status(i18n.t("GameFilter: {v0} — обновляю службу…", v0=msg))
+                self._worker = gd_bg.submit(
+                    lambda: self._job_service("install", path, st),
+                    self._service_done, parent=self)
             self._poll.trigger()
             self._render()
             return
@@ -1882,7 +1933,11 @@ class ZapretWidget(QWidget):
         self._snap["ipset"] = gd_zapret.ipset_info(path)
         self._gen += 1
         ours = self._snap.get("ours")
-        if ours and not ours.get("external"):
+        if self._snap.get("service_zapret") == "RUNNING" and not ours:
+            self._set_status(i18n.t("IPSet: {v0} — перезапускаю службу…", v0=msg))
+            self._worker = gd_bg.submit(lambda: self._job_service("restart", path, None),
+                                        self._service_done, parent=self)
+        elif ours and not ours.get("external"):
             st = self._strategy_by_id(ours.get("strategy"))
             if st:
                 self._set_status(i18n.t("IPSet: {v0} — winws перезапускается…", v0=msg))
@@ -1908,7 +1963,8 @@ class ZapretWidget(QWidget):
                 return {"ok": False, "error": i18n.t("остановка: {v0}", v0=res.get("error"))}
             gd_zapret.clear_our_state()
         res = client.call({"v": 1, "cmd": "zapret_start", "path": path, "argv": argv,
-                           "log": gd_zapret.log_path(), "note": st["name"]}, timeout=40)
+                           "log": gd_zapret.log_path(), "note": st["name"],
+                           "strategy": st["id"]}, timeout=40)
         if not res.get("ok"):
             return {"ok": False, "error": res.get("error")}
         new_pid = int(res["data"]["pid"])

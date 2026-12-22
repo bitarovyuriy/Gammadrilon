@@ -24,15 +24,18 @@ def test_bat_lines_are_glued_back():
     assert lines[1] == "next line"
 
 
-def test_parse_argv_of_real_strategy():
-    root = zapret.guess_path()
-    argv = zapret.parse_bat_argv(root, "general.bat")
+def test_parse_argv_of_legacy_strategy(tmp_path):
+    root = tmp_path / "zapret with spaces"
+    (root / "bin").mkdir(parents=True)
+    (root / "general.bat").write_text(
+        'start "zapret" /min "%BIN%winws.exe" --wf-tcp=80,%GameFilterTCP% '
+        '--hostlist="%LISTS%list-general.txt"', encoding="utf-8")
+    argv = zapret.parse_bat_argv(str(root), "general.bat")
 
-    assert argv, "стратегия general.bat должна разбираться"
-    assert argv[0].endswith("winws.exe")
-    assert argv[1].startswith("--wf-tcp=")
-    assert not any("%" in part for part in argv), "переменные .bat обязаны подставляться"
-    assert not any('"' in part for part in argv), "кавычки не должны попадать в аргументы"
+    assert argv and Path(argv[0]).name == "winws.exe"
+    assert argv[1] == "--wf-tcp=80,12"
+    assert f'--hostlist={root / "lists" / "list-general.txt"}' in argv
+    assert not any("%" in part or '"' in part for part in argv)
 
 
 def test_parse_argv_of_missing_file_is_none():

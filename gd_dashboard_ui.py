@@ -32,7 +32,9 @@ import gd_cs2
 import gd_dashboard as model
 import gd_i18n as i18n
 import gd_metrics
+import gd_presets
 import gd_theme as th
+from gd_gamma_ui import gamma_action
 
 #: куда ведёт плитка: полный экран подсистемы
 TAB_FOR = {
@@ -77,7 +79,6 @@ def _chips(
         button.setObjectName("Segment")
         button.setCheckable(True)
         button.setChecked(checked)
-        button.setFixedHeight(24)
         button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         button.clicked.connect(lambda _=False, k=key: on_pick(k))
         row.addWidget(button, 1)
@@ -107,11 +108,13 @@ class RowWidget(QWidget):
         super().__init__(parent)
         self.setObjectName("Root")
         self.items: list[list] = [[tile, int(cols)] for tile, cols in items]
-        self.setFixedHeight(height)
-        # плитка живёт в строке: геометрию ей задаёт раскладка строки, а не экран
+        # S/M/L задаёт желаемую высоту. Ручная сетка должна сама оставить место
+        # под заголовок, отступы и кнопки с учётом текущего стиля Qt.
         for tile, _cols in self.items:
             tile.setParent(self)
             tile.show()
+            height = max(height, tile.sizeHint().height())
+        self.setFixedHeight(height)
 
     def set_widths(self, widths: list[int]) -> None:
         """Обновить ширины колонок без пересборки строки."""
@@ -159,6 +162,50 @@ class NoWheelCombo(QComboBox):
 
     def wheelEvent(self, event):  # noqa: N802 — имя из Qt
         event.ignore()
+
+
+class ProfileSelector(QWidget):
+    """В узкой плитке те же идентификаторы доступны списком, без обрезанных кнопок."""
+
+    def __init__(self, items, on_pick, title):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._pick = on_pick
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.strip = QWidget()
+        row, self.chips = _chips(items, on_pick)
+        self.strip.setLayout(row)
+        layout.addWidget(self.strip)
+        self.combo = NoWheelCombo()
+        self.combo.setAccessibleName(title)
+        self.combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.combo.addItem(title, None)
+        for key, name, _ in items:
+            self.combo.addItem(name, key)
+            self.chips[key].toggled.connect(self._sync)
+        self.combo.activated[int].connect(self._activate)
+        layout.addWidget(self.combo)
+        self.combo.hide()
+
+    def _activate(self, index):
+        key = self.combo.itemData(index)
+        self._sync()
+        if key is not None:
+            self._pick(key)
+
+    def _sync(self):
+        selected = next((k for k, button in self.chips.items() if button.isChecked()), None)
+        self.combo.setCurrentIndex(max(0, self.combo.findData(selected)))
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        count = len(self.chips)
+        need = max((b.sizeHint().width() for b in self.chips.values()), default=0)
+        compact = self.width() < need * count + th.SPACE_XS * (count - 1)
+        self.strip.setVisible(not compact)
+        self.combo.setVisible(compact)
 
 
 class ClickableText(QLabel):
@@ -289,6 +336,8 @@ class Tile(QFrame):
         for button in self.findChildren(QPushButton):
             button.setEnabled(not editing)
         self.handle.setVisible(editing)
+        if hasattr(self, "selector"):
+            self.selector.combo.setEnabled(not editing)
         self.setCursor(Qt.OpenHandCursor if editing else Qt.ArrowCursor)
 
     def resizeEvent(self, event):  # noqa: N802 — имя из Qt
@@ -366,6 +415,7 @@ class CpuTile(Tile):
         self.value = QLabel(_dash())
         self.value.setObjectName("Value")
         self.line = QLabel(i18n.t("w.cpu.hint"))
+        self.line.setWordWrap(True)
         self.line.setObjectName("Hint")
         self.body.addWidget(self.value)
         self.body.addStretch(1)
@@ -382,7 +432,8 @@ class CpuTile(Tile):
             parts.append(i18n.t("w.gpu.temp", v0=cpu["temp_c"]))
         if cpu.get("vrm_c"):
             parts.append(i18n.t("w.vrm.temp", v0=cpu["vrm_c"]))
-        self.line.setText(" · ".join(parts) or i18n.t("home.no_data"))
+        # Держим число с единицей вместе даже при переносе строки с температурой VRM.
+        self.line.setText(" · ".join(part.replace(" ", "\u00a0") for part in parts) or i18n.t("home.no_data"))
 
 
 @_tile("w.gpu")
@@ -393,6 +444,7 @@ class GpuTile(Tile):
         self.value = QLabel(_dash())
         self.value.setObjectName("Value")
         self.line = QLabel(i18n.t("w.gpu.hint"))
+        self.line.setWordWrap(True)
         self.line.setObjectName("Hint")
         self.body.addWidget(self.value)
         self.body.addStretch(1)
@@ -428,7 +480,6 @@ class RamTile(Tile):
         self.body.addWidget(self.line)
         self.clean = QPushButton(i18n.t("w.ram.clean"))
         self.clean.setObjectName("SmallButton")
-        self.clean.setFixedHeight(24)
         self.clean.clicked.connect(lambda: self.board.open_tab("tab.utils"))
         self.body.addWidget(self.clean, 0, Qt.AlignRight)
 
@@ -457,41 +508,52 @@ class PowerTile(Tile):
     PROFILES = (("eco", "ЭКО"), ("normal", "НОРМА"), ("boost", "БУСТ"))
 
     def build(self) -> None:
+        self._confirmed = ""
+        self._reading = False
+        self._stale = False
         self.value = QLabel(i18n.t("w.power.none"))
         self.value.setObjectName("Value")
         self.body.addWidget(self.value)
         self.body.addStretch(1)
-        row, self.chips = _chips(
-            [(pid, i18n.t(name), False) for pid, name in self.PROFILES], self._pick
-        )
-        for button in self.chips.values():
-            button.setStyleSheet("padding: 0 5px;")
-        self.body.addLayout(row)
+        self.selector = ProfileSelector(
+            [(pid, i18n.t(name), False) for pid, name in self.PROFILES], self._pick, i18n.t("Профиль CPU"))
+        self.chips = self.selector.chips
+        self.body.addWidget(self.selector)
 
     def _pick(self, profile: str) -> None:
+        # Выбор — не результат: до повторного чтения остаётся подтверждённая кнопка.
+        _select_only(self.chips, self._confirmed)
         page = self.board.ensure_page("tab.cpu")
-        if page is None:
-            return
-        page.apply_profile(profile)
-        QTimer.singleShot(1500, self.refresh_slow)
+        if page is not None:
+            page.apply_profile(profile, source=i18n.t("Главный экран"))
 
     def refresh_slow(self) -> None:
-        try:
-            import gd_power
+        import gd_bg
+        import gd_power
 
-            snap = gd_power.state_snapshot()
-        except Exception:  # noqa: BLE001 — powercfg не ответил
-            self.value.setText(_dash())
+        if self._reading:
             return
-        profile = snap.get("profile")
-        if profile:
-            self.value.setText(i18n.t(str(profile).upper()))
+        self._reading = True
+        self._stale = False
+        # Не привязываем поток к плитке: при смене языка Qt удаляет старую сетку.
+        if gd_bg.submit(gd_power.state_snapshot, self._read_done) is None:
+            self._reading = False
+
+    def _read_done(self, snap) -> None:
+        self._reading = False
+        if not self._stale:
+            self.show_snapshot(snap)
+
+    def show_snapshot(self, snap) -> None:
+        self._stale = True  # ответ начатого до записи опроса уже устарел
+        self._confirmed = (snap.get("profile") or "") if isinstance(snap, dict) else ""
+        _select_only(self.chips, self._confirmed)
+        if self._confirmed:
+            self.value.setText(i18n.t(self._confirmed.upper()))
             self.state.setText(i18n.t("w.power.hint"))
         else:
-            self.value.setText(i18n.t("w.power.none"))
+            self.value.setText(i18n.t("w.power.none") if isinstance(snap, dict) else _dash())
             self.state.setText("")
-        for pid, button in self.chips.items():
-            button.setChecked(pid == profile)
 
 
 @_tile("w.gpu_limit")
@@ -513,10 +575,10 @@ class GpuLimitTile(Tile):
         self.body.addWidget(self.value)
         self.body.addWidget(self.line)
         self.body.addStretch(1)
-        row, self.chips = _chips(
-            [(name, i18n.t(label), False) for name, label in self.PROFILES], self._pick
-        )
-        self.body.addLayout(row)
+        self.selector = ProfileSelector(
+            [(name, i18n.t(label), False) for name, label in self.PROFILES], self._pick, i18n.t("Лимит GPU"))
+        self.chips = self.selector.chips
+        self.body.addWidget(self.selector)
 
     def _pick(self, profile: str) -> None:
         # профиль один: подсвечиваем выбранный и снимаем остальные
@@ -530,7 +592,7 @@ class GpuLimitTile(Tile):
                 # страница сообщает итог применения: «задача запущена» ≠ «применилось»
                 page.profile_result.connect(self._on_result)
                 self._subscribed = True
-            applied = page.apply_profile(profile) is not False
+            applied = page.apply_profile(profile, source=i18n.t("Главный экран")) is not False
         if not applied:
             # применить не удалось (нет страницы, занят драйвер, нет данных) —
             # кнопка не должна гореть, будто профиль включён. Если первый запрос
@@ -555,6 +617,10 @@ class GpuLimitTile(Tile):
     def update_metrics(self, snap: dict[str, Any]) -> None:
         gpu = snap.get("gpu")
         limit = (gpu or {}).get("pl")
+        page = getattr(self.host, "_gpu_page", None)
+        if page is not None and not self._pending:
+            self._confirmed = page.current_profile() or ""
+            _select_only(self.chips, self._confirmed if limit is not None else "")
         self.value.setText(
             i18n.t("{v0:.0f} Вт", v0=limit) if limit is not None else i18n.t("home.no_data")
         )
@@ -581,15 +647,14 @@ class GammaTile(Tile):
         self.body.addWidget(self.line)
         self.body.addStretch(1)
         presets = self._presets()
-        self._index: dict[str, int] = {}
         items = []
-        for index, preset in enumerate(presets):
-            key = str(index)
-            self._index[key] = index
+        for preset in presets:
+            key = preset["id"]
             items.append((key, str(preset.get("name") or "?"), False))
         if items:
-            row, self.chips = _chips(items, self._pick)
-            self.body.addLayout(row)
+            self.selector = ProfileSelector(items, self._pick, i18n.t("Пресет"))
+            self.chips = self.selector.chips
+            self.body.addWidget(self.selector)
         else:
             self.chips = {}
 
@@ -600,27 +665,39 @@ class GammaTile(Tile):
         return [p for p in presets if isinstance(p, dict)]
 
     def _pick(self, key: str) -> None:
-        index = self._index.get(key)
+        index = gd_presets.resolve(self._presets(), {"preset_id": key})
         host = self.host
-        if index is None or host is None:
+        if index < 0 or host is None:
             return
-        host.apply_preset_by_index(index)
-        self._sync_checked(index)
+        self._sync_checked(-1)
+        gamma_action(host, i18n.t("Главный экран"), host.apply_preset_by_index, index)
 
     def _sync_checked(self, current: int) -> None:
+        presets = self._presets()
+        selected = presets[current].get("id") if 0 <= current < len(presets) else None
         for key, button in self.chips.items():
-            button.setChecked(self._index.get(key) == current)
+            button.setChecked(key == selected)
 
     def update_metrics(self, snap: dict[str, Any]) -> None:
         host = self.host
         config = getattr(host, "config", None) or {}
-        current = (config.get("settings") or {}).get("current") or {}
-        brightness = current.get("brightness")
-        if brightness is None:
-            self.value.setText(_dash())
+        values = getattr(host, "_gamma_applied_values", None)
+        ok = getattr(host, "_gamma_applied_ok", False)
+        bypass = getattr(host, "_gamma_bypassed", False)
+        index = -1
+        if bypass and ok:
+            self.value.setText(i18n.t("Без коррекции цвета"))
+        elif ok and values:
+            self.value.setText(i18n.t("Гамма {v0:.2f} · Яркость {v1:.2f}", v0=values[2], v1=values[0]))
+            index = getattr(host, "current_preset_index", -1)
+            presets = config.get("presets", [])
+            if 0 <= index < len(presets):
+                preset = presets[index]
+                if any(abs(preset.get(key, 0) - value) > 0.001 for key, value in
+                       zip(("brightness", "contrast", "gamma", "temperature", "shadow"), values)):
+                    index = -1
         else:
-            self.value.setText(i18n.t("w.gamma.current", v0=float(brightness)))
-        index = getattr(host, "current_preset_index", 0)
+            self.value.setText(i18n.t("Не подтверждено"))
         self._sync_checked(index)
         self.line.setText(self._applied_line(host, config, index))
 
@@ -635,7 +712,9 @@ class GammaTile(Tile):
                 parts.append(name)
         try:
             if getattr(host, "_ddc_monitor", None) is not None:
-                parts.append(i18n.t("подсветка {v0}%", v0=host.ddc_slider.value()))
+                level = host._ddc_last_ok if hasattr(host, "_ddc_last_ok") else host.ddc_slider.value()
+                if level is not None:
+                    parts.append(i18n.t("подсветка {v0}%", v0=level))
         except Exception:  # noqa: BLE001 — плитка не должна падать из-за DDC
             pass
         try:
@@ -643,7 +722,7 @@ class GammaTile(Tile):
 
             rate = gd_hz.refresh_rate()
             if rate:
-                parts.append(f"{rate} Гц")
+                parts.append(i18n.t("{v0} Гц", v0=rate))
         except Exception:  # noqa: BLE001
             pass
         return " · ".join(parts)
@@ -668,7 +747,6 @@ class Cs2Tile(Tile):
         head.addWidget(self.value, 1)
         self.btn = QPushButton(i18n.t("Включить"))
         self.btn.setObjectName("Segment")
-        self.btn.setFixedHeight(24)
         self.btn.clicked.connect(self._toggle)
         head.addWidget(self.btn)
         self.body.addLayout(head)
@@ -732,7 +810,6 @@ class DnsTile(Tile):
         row.addWidget(self.line, 1)
         self.probe = QPushButton(i18n.t("w.dns.measure"))
         self.probe.setObjectName("SmallButton")
-        self.probe.setFixedHeight(24)
         self.probe.clicked.connect(self._measure)
         row.addWidget(self.probe)
         self.body.addLayout(row)
@@ -776,7 +853,6 @@ class ZapretTile(Tile):
         head.addWidget(self.value, 1)
         self.btn_toggle = QPushButton(i18n.t("Включить"))
         self.btn_toggle.setObjectName("Segment")
-        self.btn_toggle.setFixedHeight(24)
         self.btn_toggle.clicked.connect(self._toggle)
         head.addWidget(self.btn_toggle)
         self.body.addLayout(head)
@@ -786,7 +862,6 @@ class ZapretTile(Tile):
         self.body.addWidget(self.line)
 
         self.combo = NoWheelCombo()
-        self.combo.setFixedHeight(26)
         self.combo.setToolTip(i18n.t("Стратегия обхода: список general*.bat из папки zapret"))
         # activated, а не currentIndexChanged: программная подстановка текущего
         # значения не должна выглядеть как выбор человека
@@ -1050,7 +1125,7 @@ def setup_issues(host) -> list[tuple[str, str]]:
     issues: list[tuple[str, str]] = []
     if not str(settings.get("zapret_path") or "").strip():
         issues.append((i18n.t("обход (вкладка «Обход»)"), "tab.zapret"))
-    if not (settings.get("auto_profiles") or []):
+    if not (settings.get("auto_profiles") or settings.get("mode_apps")):
         issues.append((i18n.t("автопрофили (вкладка «Гамма»)"), "tab.gamma"))
     return issues
 
@@ -1098,6 +1173,11 @@ class DashboardWidget(QWidget):
         outer.setContentsMargins(*th.PAGE_MARGINS)
         outer.setSpacing(th.PAGE_SPACING)
 
+        if hasattr(self.host, "changes") or hasattr(self.host, "_make_home_page"):
+            from gd_modes_ui import ModePanel
+            self.modes = ModePanel(self.host)
+            outer.addWidget(self.modes)
+
         bar = QHBoxLayout()
         bar.setSpacing(th.SPACE_S)
         self.hint = QLabel(i18n.t("home.edit_hint"))
@@ -1115,21 +1195,21 @@ class DashboardWidget(QWidget):
         bar.addStretch(0)
 
         self.btn_edit = QPushButton(i18n.t("home.edit"))
-        self.btn_edit.setObjectName("GhostButton")
-        self.btn_edit.setFixedHeight(28)
+        self.btn_edit.setObjectName("PanelTool")
         self.btn_edit.setCheckable(True)
         self.btn_edit.clicked.connect(self._toggle_edit)
         self.btn_add = QPushButton(i18n.t("home.add"))
-        self.btn_add.setObjectName("SmallButton")
-        self.btn_add.setFixedHeight(28)
+        self.btn_add.setObjectName("PanelTool")
         self.btn_add.clicked.connect(self.open_catalog)
         self.btn_reset = QPushButton(i18n.t("home.reset"))
-        self.btn_reset.setObjectName("GhostButton")
-        self.btn_reset.setFixedHeight(28)
+        self.btn_reset.setObjectName("PanelTool")
         self.btn_reset.clicked.connect(self.reset_layout)
         bar.addWidget(self.btn_add)
         bar.addWidget(self.btn_reset)
-        bar.addWidget(self.btn_edit, 0, Qt.AlignRight)
+        if hasattr(self, "modes"):
+            self.modes.tools.addWidget(self.btn_edit)
+        else:
+            bar.addWidget(self.btn_edit, 0, Qt.AlignRight)
         outer.addLayout(bar)
 
         self.rows_host = QWidget()
@@ -1159,7 +1239,7 @@ class DashboardWidget(QWidget):
         if missing:
             self.setup_hint.setText(
                 i18n.t("Не настроено: {v0}", v0=" · ".join(missing)))
-        self.setup_hint.setVisible(bool(missing))
+        self.setup_hint.setVisible(bool(missing) and (self.editing or not hasattr(self, "modes")))
 
     def reload(self) -> None:
         """Собрать сетку заново из модели раскладки."""
@@ -1179,6 +1259,9 @@ class DashboardWidget(QWidget):
             self.rows_layout.insertWidget(self.rows_layout.count() - 1, row_widget)
             self._row_widgets.append(row_widget)
         self._retranslate_empty()
+        power = self._tiles.get("w.power")
+        if isinstance(power, PowerTile) and self.isVisible():
+            power.refresh_slow()
 
     def _row_height(self, row: dict) -> int:
         """Высота строки: S/M/L из модели, но не меньше, чем просит плитка.
@@ -1213,6 +1296,16 @@ class DashboardWidget(QWidget):
         tile.set_edit(self.editing)
         return tile
 
+    def retranslate(self):
+        self.btn_add.setText(i18n.t("home.add"))
+        self.btn_reset.setText(i18n.t("home.reset"))
+        if hasattr(self, "modes"):
+            self.modes.retranslate()
+        self.reload()
+        self.set_edit(self.editing)
+        if self.isVisible():
+            self._on_tick()
+
     def _retranslate_empty(self) -> None:
         if self._tiles:
             self.hint.setVisible(self.editing)
@@ -1226,14 +1319,36 @@ class DashboardWidget(QWidget):
         if hasattr(self, "_timer"):
             self._timer.start()
             self._on_tick()
+            power = self._tiles.get("w.power")
+            if isinstance(power, PowerTile):
+                power.refresh_slow()
 
     def hideEvent(self, event):  # noqa: N802 — имя из Qt
         super().hideEvent(event)
         if hasattr(self, "_timer"):
             self._timer.stop()
 
+    def refresh_applied(self, actual: dict, gpu_profile=None) -> None:
+        """Показать подтверждённые значения сразу, без нового опроса устройств."""
+        color = self._tiles.get("w.gamma")
+        if color is not None and actual.keys() & {"gamma", "ddc", "hz"}:
+            color.update_metrics({})
+        power = self._tiles.get("w.power")
+        if isinstance(power, PowerTile) and "cpu" in actual:
+            power.show_snapshot(actual["cpu"])
+        if "gpu" in actual:
+            for key in ("w.gpu", "w.gpu_limit"):
+                tile = self._tiles.get(key)
+                if tile is not None:
+                    tile.update_metrics(actual)
+                if isinstance(tile, GpuLimitTile):
+                    tile._confirmed = gpu_profile or ""
+                    _select_only(tile.chips, tile._pending or tile._confirmed)
+
     def _on_tick(self) -> None:
         self._tick += 1
+        if hasattr(self, "modes"):
+            self.modes.refresh()
         snap = gd_metrics.snapshot()
         for tile in self._tiles.values():
             try:
@@ -1257,6 +1372,7 @@ class DashboardWidget(QWidget):
         self.btn_edit.setText(i18n.t("home.done") if editing else i18n.t("home.edit"))
         self.btn_add.setVisible(editing)
         self.btn_reset.setVisible(editing)
+        self._refresh_setup_hint()
         self.hint.setVisible(editing or not self._tiles)
         if self._tiles:
             self.hint.setText(i18n.t("home.edit_hint"))

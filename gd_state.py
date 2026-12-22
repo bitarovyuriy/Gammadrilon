@@ -26,6 +26,15 @@ from threading import Lock
 _REPLACE_LOCK = Lock()
 
 
+def valid_json_utf8(data) -> bool:
+    """JSON не должен содержать несуществующие в UTF-8 суррогаты."""
+    try:
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return False
+    return True
+
+
 def write_text_atomic(path: str | Path, text: str) -> bool:
     """Записать текст атомарно. False — не получилось (файл не тронут)."""
     tmp = None

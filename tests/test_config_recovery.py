@@ -50,6 +50,84 @@ def test_broken_file_is_restored_from_good(monkeypatch, tmp_path):
     assert target.with_name(target.name + ".bak").is_file(), "битый файл сохранён"
 
 
+def test_invalid_unicode_in_json_cannot_break_next_save(monkeypatch, tmp_path):
+    target = use_config(monkeypatch, tmp_path)
+    good = target.with_name('presets.json.good')
+    good.write_text(json.dumps({'presets': [{'name': 'work'}]}), encoding='utf-8')
+    damaged = json.dumps({'presets': [{'name': '\ud800'}]})
+    target.write_text(damaged, encoding='utf-8')
+
+    data = gd_main.load_config()
+
+    assert data['presets'][0]['name'] == 'work'
+    assert target.with_name('presets.json.bak').read_text(encoding='utf-8') == damaged
+    assert gd_main.save_config(data)
+
+
+def test_save_rejects_bad_unicode_without_damaging_disk(monkeypatch, tmp_path):
+    target = use_config(monkeypatch, tmp_path)
+    original = json.dumps({"settings": {"theme": "light"}})
+    target.write_text(original, encoding="utf-8")
+
+    assert not gd_main.save_config({"name": "\ud800"})
+    assert target.read_text(encoding="utf-8") == original
+    assert not target.with_name("presets.json.tmp").exists()
+
+
+def test_invalid_good_copy_falls_back_to_defaults(monkeypatch, tmp_path):
+    target = use_config(monkeypatch, tmp_path)
+    target.write_text("{broken", encoding="utf-8")
+    target.with_name("presets.json.good").write_text(
+        json.dumps({"presets": [{"name": "\ud800"}]}), encoding="utf-8")
+
+    data = gd_main.load_config()
+
+    assert data["presets"] == gd_main.DEFAULT_CONFIG["presets"]
+    assert target.with_name("presets.json.bak").read_text(encoding="utf-8") == "{broken"
+
+
+def test_failed_backup_does_not_overwrite_damaged_config(monkeypatch, tmp_path):
+    target = use_config(monkeypatch, tmp_path)
+    target.write_text("{broken", encoding="utf-8")
+    good = target.with_name("presets.json.good")
+    original_good = json.dumps({"presets": [{"name": "work"}]})
+    good.write_text(original_good, encoding="utf-8")
+    original_replace = Path.replace
+
+    def fail_backup(path, destination):
+        if path == target:
+            raise PermissionError("backup blocked")
+        return original_replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", fail_backup)
+    data = gd_main.load_config()
+
+    assert data["presets"][0]["name"] == "work"
+    assert gd_main.CONFIG_RECOVERY == "no_backup"
+    assert target.read_text(encoding="utf-8") == "{broken"
+    assert good.read_text(encoding="utf-8") == original_good
+
+    def fail_copy(*_args, **_kwargs):
+        raise PermissionError("backup blocked")
+
+    monkeypatch.setattr(gd_main.shutil, "copy2", fail_copy)
+    assert not gd_main.save_config(data)
+    assert target.read_text(encoding="utf-8") == "{broken"
+    assert good.read_text(encoding="utf-8") == original_good
+
+
+def test_save_does_not_replace_good_copy_with_damaged_config(monkeypatch, tmp_path):
+    target = use_config(monkeypatch, tmp_path)
+    target.write_text("{broken", encoding="utf-8")
+    good = target.with_name("presets.json.good")
+    good.write_text('{"old": true}', encoding="utf-8")
+
+    assert gd_main.save_config({"new": True})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"new": True}
+    assert json.loads(good.read_text(encoding="utf-8")) == {"old": True}
+    assert target.with_name("presets.json.bak").read_text(encoding="utf-8") == "{broken"
+
+
 def test_broken_file_without_good_falls_back_to_defaults(monkeypatch, tmp_path):
     target = use_config(monkeypatch, tmp_path)
     target.write_text("не json", encoding="utf-8")

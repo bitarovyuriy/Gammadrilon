@@ -41,7 +41,8 @@ class FakePage:
         self.applied = []
         self.profile_result = FakeSignal()
 
-    def apply_profile(self, profile):
+    def apply_profile(self, profile, *, source=None):
+        self.source = source
         self.applied.append(profile)
 
 
@@ -93,6 +94,7 @@ def test_pick_marks_one_profile_and_applies_it():
     tile._pick("game")
 
     assert page.applied == ["game"]
+    assert page.source == _gd_main.i18n.t("Главный экран")
     checked = [key for key, button in tile.chips.items() if button.isChecked()]
     assert checked == ["game"]
 
@@ -108,3 +110,63 @@ def test_pick_without_page_does_not_leave_lit_button():
     tile._pick("max")
 
     assert not any(button.isChecked() for button in tile.chips.values())
+
+
+def test_power_tile_rejected_or_pending_click_keeps_last_readback():
+    page = FakePage()
+    tile = dash.PowerTile("w.power", FakeBoard(page))
+    tile.show_snapshot({"profile": "eco"})
+    tile.chips["boost"].click()
+    assert [k for k, b in tile.chips.items() if b.isChecked()] == ["eco"]
+    assert tile.selector.combo.currentData() == "eco"
+    page.apply_profile = lambda *a, **kw: False
+    tile.chips["normal"].click()
+    assert [k for k, b in tile.chips.items() if b.isChecked()] == ["eco"]
+    tile.show_snapshot({"profile": "boost"})
+    assert [k for k, b in tile.chips.items() if b.isChecked()] == ["boost"]
+
+
+def test_short_power_and_dns_row_fits_controls_across_resizes():
+    # Сохранённая раскладка S, по половине ряда на CPU и DNS.
+    board = FakeBoard()
+    board.setStyleSheet(_gd_main.build_app_stylesheet())
+    cpu = dash.PowerTile("w.power", board)
+    dns = dash.DnsTile("w.dns", board)
+    cpu.show_snapshot({"profile": "boost"})
+    row = dash.RowWidget([(cpu, 6), (dns, 6)], dash.model.ROW_HEIGHTS["S"], board)
+    board.resize(726, row.height())
+    board.show()
+    try:
+        for width in (726, 452, 726):
+            row.resize(width, row.height())
+            _APP.processEvents()
+            assert cpu.height() == dns.height() >= cpu.minimumSizeHint().height()
+            controls = [cpu.selector.combo] if cpu.selector.combo.isVisible() else list(cpu.chips.values())
+            for control in [*controls, dns.probe]:
+                assert control.isVisible() and control.height() >= control.minimumSizeHint().height()
+                # Кнопки сохраняли полную высоту, но их обрезал родительский селектор.
+                while control is not row:
+                    parent = control.parentWidget()
+                    assert parent.rect().contains(control.geometry())
+                    control = parent
+    finally:
+        board.close()
+
+
+def test_power_tile_delayed_poll_cannot_undo_new_snapshot(monkeypatch):
+    import gd_bg
+    import gd_power
+    jobs = []
+    monkeypatch.setattr(gd_power, "state_snapshot", lambda: {"profile": "normal"})
+    monkeypatch.setattr(gd_bg, "submit", lambda fn, done: jobs.append((fn(), done)))
+    tile = dash.PowerTile("w.power", FakeBoard(FakePage()))
+    tile.refresh_slow()
+    tile.show_snapshot({"profile": "boost"})
+    assert len(jobs) == 1
+    old, deliver = jobs.pop()
+    deliver(old)
+    assert tile.selector.combo.currentData() == "boost"
+    tile.refresh_slow()
+    _, deliver = jobs.pop()
+    deliver(OSError("unavailable"))
+    assert tile.selector.combo.currentData() is None

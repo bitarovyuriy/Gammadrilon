@@ -45,6 +45,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import gd_rules  # noqa: E402
+import gd_presets  # noqa: E402
 import gd_theme as th  # noqa: E402
 import gd_i18n as i18n  # noqa: E402
 
@@ -64,8 +65,11 @@ class RuleDialog(QDialog):
         # правила молча сбрасывала бы выбор на первый пункт списка
         self._want = {"cpu_profile": act.get("profile"), "gpu_profile": act.get("profile"),
                       "set_dns": act.get("dns"),
-                      "gamma_preset": (str(act["preset"]) if isinstance(act.get("preset"), int)
-                                       else None)}
+                      "gamma_preset": act.get("preset_id")}
+        if act.get("kind") == "gamma_preset" and "preset_id" not in act:
+            presets = getattr(getattr(parent, "host", None), "config", {}).get("presets", [])
+            idx = gd_presets.resolve(presets, act)
+            self._want["gamma_preset"] = presets[idx].get("id") if idx >= 0 else None
 
         root = QVBoxLayout(self)
         form = QFormLayout()
@@ -147,7 +151,7 @@ class RuleDialog(QDialog):
         config = getattr(host, "config", None) if host is not None else None
         gamma_presets = []
         if isinstance(config, dict):
-            gamma_presets = [(str(index), str(preset.get("name") or f"#{index + 1}"))
+            gamma_presets = [(preset.get("id", str(index)), str(preset.get("name") or f"#{index + 1}"))
                              for index, preset in enumerate(config.get("presets") or [])]
         placeholders = {
             "cpu_profile": (gd_rules.CPU_PROFILES, i18n.t("Профиль")),
@@ -165,6 +169,8 @@ class RuleDialog(QDialog):
             idx = self.act_profile.findData(want)
             if idx >= 0:
                 self.act_profile.setCurrentIndex(idx)
+            elif kind == "gamma_preset":
+                self.act_profile.setCurrentIndex(-1)
         if kind in gd_rules.ADMIN_ACTIONS:
             self.trig_hint.setText(
                 self.trig_hint.text()
@@ -268,7 +274,8 @@ class RulesWidget(QWidget):
         blocker = QSignalBlocker(self.table)
         self.table.setRowCount(len(self._rules))
         for row, rule in enumerate(self._rules):
-            trig, cond, act = gd_rules.describe(rule)
+            presets = getattr(getattr(self, "host", None), "config", {}).get("presets", [])
+            trig, cond, act = gd_rules.describe(rule, presets)
             for col, text in ((0, trig), (1, cond), (2, act)):
                 it = QTableWidgetItem(text)
                 it.setToolTip(text)
@@ -364,7 +371,7 @@ class RulesWidget(QWidget):
             rule["action"]["dns"] = dlg.act_profile.currentData()
         elif kind == "gamma_preset":
             chosen = dlg.act_profile.currentData()
-            rule["action"]["preset"] = int(chosen) if chosen is not None else -1
+            rule["action"]["preset_id"] = chosen or gd_presets.new_id()
         return rule
 
     def _add(self):

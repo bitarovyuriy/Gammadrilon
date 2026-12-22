@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +50,7 @@ def record(
     """Добавить событие. kind: cpu_profile | gpu_pl | gpu_clocks | restore."""
     global _last_error
     entry = {
+        "id": uuid.uuid4().hex,
         "ts": datetime.now().isoformat(timespec="seconds"),
         "kind": kind,
         "target": target,
@@ -202,6 +204,11 @@ def _kind_names() -> dict[str, str]:
     """Локализованные подписи всех kind, которые реально пишет record()."""
     return {
         "cpu_profile": i18n.t("Питание CPU"),
+        "mode": i18n.t("Режим"),
+        "gamma": i18n.t("Гамма"),
+        "color": i18n.t("Гамма"),
+        "ddc": i18n.t("Подсветка монитора"),
+        "hz": i18n.t("Частота экрана"),
         "gpu_pl": i18n.t("Лимит GPU"),
         "gpu_clocks": i18n.t("Частоты GPU"),
         "zapret": i18n.t("Обход DPI"),
@@ -220,6 +227,16 @@ def _kind_names() -> dict[str, str]:
         "perf_toggle": i18n.t("Переключатель производительности"),
         "power_service": i18n.t("Служба питания"),
     }
+
+
+def heading(entry: dict) -> str:
+    """Заголовок подробной записи, без повторного перечисления всех значений."""
+    time = _time_text(entry.get("ts"))
+    raw = _safe_text(entry.get("kind"))
+    kind = _kind_names().get(raw, raw or "?")
+    target = _safe_text(entry.get("target"))
+    suffix = f" · {target}" if target and target != kind else ""
+    return f"{time}  {kind}{suffix}"
 
 
 def human(entry: object) -> str:

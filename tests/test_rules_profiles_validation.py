@@ -38,6 +38,11 @@ def test_load_rules_drops_broken_nested_records(tmp_path, monkeypatch):
         "мусор",
         42,
         _rule(["process_start"]),
+        _rule({"type": ["schedule"]}),
+        _rule({"type": "schedule"}, {"load_below": 10**400}),
+        _rule({"type": "schedule"}, enabled="false"),
+        _rule({"type": "schedule"}, name=["not a name"]),
+        _rule({"type": "schedule"}, id={}),
         _rule({"type": "schedule", "at": "23:00"}, {"load_below": "abc"}),
         _rule({"type": "schedule", "at": "23:00"}, {}, 5),
         _rule({"type": "schedule", "at": "23:00"}, "не словарь"),
@@ -51,6 +56,31 @@ def test_load_rules_drops_broken_nested_records(tmp_path, monkeypatch):
     assert loaded == [good], "годное правило остаётся, повреждённые отбрасываются"
     for item in [good, *broken]:
         assert len(gd_rules.describe(item)) == 3, f"describe упал на {item!r}"
+
+
+def test_string_false_rule_never_fires(tmp_path, monkeypatch):
+    _use_data_dir(monkeypatch, tmp_path)
+    monkeypatch.setattr(gd_rules, "battery_on_ac", lambda: True)
+    engine = gd_rules.RuleEngine()
+    engine.prime(datetime(2026, 1, 1, 21, 59, 59), watch_processes=False)
+    rule = _rule({"type": "schedule", "at": "22:00"}, {}, enabled="false")
+
+    assert not gd_rules.valid_rule(rule)
+    assert engine.evaluate([rule], datetime(2026, 1, 1, 22, 0)) == []
+
+
+def test_import_rejects_invalid_unicode_before_writing_rules(tmp_path, monkeypatch):
+    _use_data_dir(monkeypatch, tmp_path)
+    existing = _rule({"type": "schedule", "at": "23:00"})
+    assert gd_rules.save_rules([existing])
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps({"app": gd_profiles.APP_TAG,
+                                "rules": [_rule(name="\udfff")]}), encoding="utf-8")
+
+    ok, _ = gd_profiles.import_all(path)
+
+    assert not ok
+    assert gd_rules.load_rules() == [existing]
 
 
 def test_evaluate_skips_damaged_rules_and_runs_valid(tmp_path, monkeypatch):
@@ -99,9 +129,9 @@ def test_new_process_rule_does_not_fire_for_already_running_process(tmp_path, mo
     engine.prime(datetime(2026, 1, 1, 12, 0))
     current.add("game.exe")
 
-    # Правил на процессы ещё нет — seen всё равно должен обновиться.
+    # Холостой тик не читает процессы. При включении первым снимком станет текущее состояние.
     assert engine.evaluate([], datetime(2026, 1, 1, 12, 0, 3)) == []
-    assert "game.exe" in engine._seen
+    assert not engine._seen
 
     rule = _rule({"type": "process_start", "process": "game.exe"}, {})
     assert engine.evaluate([rule], datetime(2026, 1, 1, 12, 0, 6)) == []

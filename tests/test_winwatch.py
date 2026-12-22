@@ -75,6 +75,22 @@ def test_watcher_ignores_repeat_and_swallows_errors():
     watcher.stop()
 
 
+def test_game_to_own_window_and_back_delivers_both_changes(monkeypatch):
+    hook, events = [], []
+    monkeypatch.setattr(ww._user32, "SetWinEventHook", lambda *args: hook.append(args) or 1)
+    monkeypatch.setattr(ww._user32, "UnhookWinEvent", lambda _: True)
+    monkeypatch.setattr(ww, "window_pid", lambda hwnd: 91 if hwnd == 7 else os.getpid())
+    watcher = ww.ForegroundWatcher(lambda hwnd, pid: events.append((hwnd, pid)))
+    assert watcher.start()
+    callback, flags = hook[0][3], hook[0][-1]
+    for handle in (7, 8, 8, 7):
+        if handle == 8 and flags & (ww.WINEVENT_SKIPOWNPROCESS | ww.WINEVENT_SKIPOWNTHREAD):
+            continue
+        callback(None, ww.EVENT_SYSTEM_FOREGROUND, handle, 0, 0, 0, 0)
+    watcher.stop()
+    assert events == [(7, 91), (8, os.getpid()), (7, 91)]
+
+
 def test_main_watches_foreground_for_gamma():
     """Сторож гаммы обязан реагировать на смену окна, а не только на таймер."""
     import main as gd_main

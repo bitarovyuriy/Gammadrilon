@@ -1,6 +1,5 @@
 import ctypes
 import json
-import math
 import os
 import shutil
 import sys
@@ -10,6 +9,9 @@ from pathlib import Path
 
 import gd_boot
 import gd_paths
+import gd_presets
+import gd_modes
+import gd_state
 import gd_startup
 from gd_startup import get_startup_shortcut_path
 
@@ -190,12 +192,11 @@ from PyQt5.QtWidgets import (  # noqa: E402 — проверка окружен�
     QStackedWidget,
     QVBoxLayout,
     QWidget,
-    QInputDialog,
 )
 
 
 APP_NAME = gd_paths.APP_NAME
-APP_VERSION = "v3.6.6"
+APP_VERSION = "v3.7.0"
 CONFIG_FILE = "presets.json"
 ICON_FILE = "icon.ico"
 
@@ -209,14 +210,18 @@ import gd_i18n as i18n  # noqa: E402
 import gd_dialog  # noqa: E402
 import gd_icons  # noqa: E402
 import gd_perf  # noqa: E402
-import gd_display  # noqa: E402
+from gd_perf_ui import PerformanceControls, run_rule  # noqa: E402
+import gd_display  # noqa: E402,F401 — совместимость импортов
 import gd_update  # noqa: E402
 import gd_hotkeys  # noqa: E402
-import gd_winwatch  # noqa: E402
-import gd_ddc  # noqa: E402
-import gd_hz  # noqa: E402
-import gd_rollback  # noqa: E402
+import gd_winwatch  # noqa: E402,F401 — совместимость импортов
+import gd_ddc  # noqa: E402,F401 — совместимость импортов
+import gd_hz  # noqa: E402,F401 — совместимость импортов
+import gd_rollback  # noqa: E402,F401 — совместимость импортов
 import gd_bg  # noqa: E402
+from gd_gamma import GammaController, clamp, safe_float, safe_int, kelvin_to_rgb_multipliers  # noqa: E402,F401
+from gd_gamma_ui import GammaControls, GAMMA_WATCH_TOLERANCE, gamma_action, usable_monitors  # noqa: E402,F401
+from gd_autoprofiles import AutoProfiles, GAMMA_EVENT_DELAY_MS  # noqa: E402,F401
 
 SLIDER_GROOVE_HEIGHT = 6
 SLIDER_HANDLE_SIZE = 22
@@ -228,9 +233,6 @@ SLIDER_HANDLE_SIZE = 22
 GAMMA_WATCH_INTERVAL_MS = 4000
 #: WM_QUERYENDSESSION — Windows спрашивает, можно ли завершать сеанс
 WM_QUERYENDSESSION = 0x0011
-#: сколько ждать после смены окна: игра применяет свой цветовой профиль не мгновенно
-GAMMA_EVENT_DELAY_MS = 500
-GAMMA_WATCH_TOLERANCE = 2000
 
 # запись конфига откладывается и схлопывается: перетаскивание слайдера иначе
 # писало бы файл на каждый тик (диск + антивирус на каждое переименование).
@@ -421,9 +423,6 @@ def config_path() -> Path:
     """
     return gd_paths.config_path()
 
-def clamp(value: float, minimum: float, maximum: float) -> float:
-    return max(minimum, min(maximum, value))
-
 
 def merge_known_into(defaults: dict, incoming: dict, skipped: list[str], prefix: str = "") -> None:
     """Слить ``incoming`` в ``defaults``, не выходя за структуру умолчаний.
@@ -469,54 +468,7 @@ def merge_known_into(defaults: dict, incoming: dict, skipped: list[str], prefix:
             skipped.append(name)
 
 
-def safe_float(value, fallback: float) -> float:
-    """float без исключения: конфиг правит и пользователь, а не только код."""
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return fallback
-
-
-def safe_int(value, fallback: int) -> int:
-    """int без исключения: конфиг правит и пользователь, а не только код."""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return fallback
-
-def kelvin_to_rgb_multipliers(kelvin: int) -> tuple[float, float, float]:
-
-    kelvin = int(clamp(kelvin, 3000, 10000))
-    temp = kelvin / 100.0
-
-    if temp <= 66:
-        red = 255
-    else:
-        red = temp - 60
-        red = 329.698727446 * (red ** -0.1332047592)
-        red = clamp(red, 0, 255)
-
-    if temp <= 66:
-        green = 99.4708025861 * math.log(temp) - 161.1195681661
-        green = clamp(green, 0, 255)
-    else:
-        green = temp - 60
-        green = 288.1221695283 * (green ** -0.0755148492)
-        green = clamp(green, 0, 255)
-
-    if temp >= 66:
-        blue = 255
-    elif temp <= 19:
-        blue = 0
-    else:
-        blue = temp - 10
-        blue = 138.5177312231 * math.log(blue) - 305.0447927307
-        blue = clamp(blue, 0, 255)
-
-    return red / 255.0, green / 255.0, blue / 255.0
-
-
-DEFAULT_CONFIG = {
+DEFAULT_CONFIG: dict = {
     "settings": {
         "start_with_windows": False,
         # автозапуск с правами администратора: без них лимит GPU, DNS и
@@ -557,6 +509,8 @@ DEFAULT_CONFIG = {
         # автопрофили гаммы: [{"exe": "cs2.exe", "preset": 2}] — при переходе
         # в окно игры включается пресет, при выходе возвращается прежний
         "auto_profiles": [],
+        "modes": [],
+        "mode_apps": [],
         # автопрофили выключены целиком, пока пользователь не добавит правило
         "auto_profiles_on": True,
         # автолимит GPU: план (последнее подтверждённое значение) и галочка
@@ -573,6 +527,7 @@ DEFAULT_CONFIG = {
     },
     "presets": [
         {
+            "id": "normal",
             "name": "Normal",
             "shadow": 0,
             "ddc": -1,
@@ -583,6 +538,7 @@ DEFAULT_CONFIG = {
             "hotkey": "",
         },
         {
+            "id": "night",
             "name": "Warm Night",
             "shadow": 0,
             "ddc": -1,
@@ -593,6 +549,7 @@ DEFAULT_CONFIG = {
             "hotkey": "",
         },
         {
+            "id": "game",
             "name": "Bright Game",
             "shadow": 0,
             "ddc": -1,
@@ -637,15 +594,6 @@ def _good_copy_path(path: Path) -> Path:
     return path.with_name(path.name + ".good")
 
 
-def usable_monitors(ddc) -> list:
-    """Мониторы, которые реально умеют яркость по DDC/CI.
-
-    Отдельной функцией: список нужен и выпадашке, и обработчику выбора, а
-    проверять его в тесте без Qt проще, чем виджет.
-    """
-    monitors = getattr(ddc, "monitors", None) or []
-    return [item for item in monitors if getattr(item, "supported", False)]
-
 
 _TASKBAR_CREATED: int | None = None
 
@@ -687,14 +635,23 @@ def save_config(data: dict) -> bool:
             json.dump(data, file, indent=4, ensure_ascii=False)
             file.flush()
             os.fsync(file.fileno())
-        try:
-            if path.is_file() and path.stat().st_size > 0:
-                shutil.copy2(path, _good_copy_path(path))
-        except OSError:
-            pass          # копия — страховка, а не обязательный шаг записи
+        if path.is_file() and path.stat().st_size > 0:
+            try:
+                with path.open("r", encoding="utf-8") as previous_file:
+                    previous = json.load(previous_file)
+            except (OSError, ValueError, RecursionError):
+                previous = None
+            if isinstance(previous, dict) and gd_state.valid_json_utf8(previous):
+                try:
+                    shutil.copy2(path, _good_copy_path(path))
+                except OSError:
+                    pass  # существующая целая копия остаётся доступной
+            else:
+                # Повреждённый файл нельзя перезаписать, пока он не сохранён.
+                shutil.copy2(path, path.with_name(path.name + ".bak"))
         os.replace(tmp, path)
         return True
-    except OSError:
+    except (OSError, UnicodeError, TypeError, ValueError, RecursionError):
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
@@ -719,7 +676,8 @@ def load_config() -> dict:
     except Exception:
         data = None
 
-    if not isinstance(data, dict):
+    can_save = True
+    if not isinstance(data, dict) or not gd_state.valid_json_utf8(data):
         # битый файл (не JSON или не объект — список, строка) не выбрасываем:
         # рядом остаётся копия, а окно честно скажет о замене — иначе пресеты
         # «тихо исчезают». Сначала пробуем восстановить из последней целой
@@ -730,6 +688,7 @@ def load_config() -> dict:
             CONFIG_RECOVERY = "backup"
         except OSError:
             CONFIG_RECOVERY = "no_backup"
+            can_save = False
 
         restored = None
         try:
@@ -737,17 +696,19 @@ def load_config() -> dict:
             if good.is_file():
                 with good.open("r", encoding="utf-8") as file:
                     candidate = json.load(file)
-                if isinstance(candidate, dict):
+                if isinstance(candidate, dict) and gd_state.valid_json_utf8(candidate):
                     restored = candidate
         except Exception:  # noqa: BLE001 — копия тоже может быть битой
             restored = None
 
         if restored is not None:
-            CONFIG_RECOVERY = "restored"
+            if can_save:
+                CONFIG_RECOVERY = "restored"
             data = restored
         else:
             data = json.loads(json.dumps(DEFAULT_CONFIG))
-        save_config(data)
+        if can_save:
+            save_config(data)
 
     # файл нормализуется (недостающие ключи, клампы) — запись только если что-то
     # действительно изменилось: иначе каждый старт переписывал бы presets.json
@@ -762,6 +723,9 @@ def load_config() -> dict:
 
     settings = data["settings"]
 
+    rules = settings.get("auto_profiles", [])
+    settings["auto_profiles"] = [r for r in rules if gd_presets.valid_auto(r)] if isinstance(rules, list) else []
+    settings["modes"], settings["mode_apps"] = gd_modes.cleaned(settings)
     settings.setdefault("close_on_x", False)
     settings.setdefault("start_with_windows", False)
     settings.setdefault("gpu_keep_on_exit", True)
@@ -787,7 +751,7 @@ def load_config() -> dict:
     if settings.get("gpu_auto_pl") is not None:
         try:
             settings["gpu_auto_pl"] = int(settings["gpu_auto_pl"])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             settings["gpu_auto_pl"] = None
 
     profiles = settings.setdefault(
@@ -807,6 +771,16 @@ def load_config() -> dict:
 
     # мусор в списке пресетов (строка или число вместо объекта) раньше валил
     # старт AttributeError — выбрасываем его до нормализации
+    if any(not isinstance(p, dict) for p in data["presets"]):
+        # Сначала закрепить прежние номера за ID. Дефектная позиция исчезнет,
+        # но не перенаправит ссылку на следующую строку.
+        import gd_rules
+        slots = [p if isinstance(p, dict) else {} for p in data["presets"]]
+        gd_presets.identify(slots)
+        for rule in settings["auto_profiles"]:
+            gd_presets.bind(slots, rule)
+        if not gd_rules.bind_presets(slots):
+            data["presets"] = slots  # файл правил занят: не сдвигать его индексы
     data["presets"] = [p for p in data["presets"] if isinstance(p, dict)]
 
     if not data["presets"]:
@@ -834,6 +808,8 @@ def load_config() -> dict:
         preset["shadow"] = int(clamp(safe_int(preset["shadow"], 0), 0, 100))
         preset["ddc"] = int(clamp(safe_int(preset["ddc"], -1), -1, 100))
 
+    gd_presets.prepare(data)
+
     current = settings["current"]
     current["brightness"] = clamp(safe_float(current.get("brightness", 1.0), 1.0), 0.5, 2.0)
     current["contrast"] = clamp(safe_float(current.get("contrast", 1.0), 1.0), 0.3, 2.0)
@@ -841,7 +817,7 @@ def load_config() -> dict:
     current["temperature"] = int(clamp(safe_int(current.get("temperature", 6500), 6500), 3000, 10000))
     current["shadow"] = int(clamp(safe_int(current.get("shadow", 0), 0), 0, 100))
 
-    if json.dumps(data, sort_keys=True, ensure_ascii=False) != before:
+    if can_save and json.dumps(data, sort_keys=True, ensure_ascii=False) != before:
         save_config(data)
     return data
 
@@ -851,219 +827,6 @@ def enable_startup(admin: bool = True) -> None:
 
 def disable_startup() -> None:
     gd_startup.disable_startup(get_startup_shortcut_path())
-
-
-class GammaController:
-    """Гамма через SetDeviceGammaRamp.
-
-    Обычно рампа ставится на DC всего экрана, но некоторые драйверы его не
-    принимают — тогда пробуем DC отдельных дисплеев (CreateDC("\\\\.\\DISPLAYn")).
-    Чтение (GetDeviceGammaRamp) идёт тем же путём: оно нужно сторожу гаммы,
-    который возвращает рампу после сброса системой.
-    """
-
-    def __init__(self):
-        self.user32 = ctypes.windll.user32
-        self.gdi32 = ctypes.windll.gdi32
-
-        self.user32.GetDC.argtypes = [wintypes.HWND]
-        self.user32.GetDC.restype = wintypes.HDC
-
-        self.user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-        self.user32.ReleaseDC.restype = ctypes.c_int
-
-        self.gdi32.CreateDCW.argtypes = [
-            wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p
-        ]
-        self.gdi32.CreateDCW.restype = wintypes.HDC
-
-        self.gdi32.DeleteDC.argtypes = [wintypes.HDC]
-        self.gdi32.DeleteDC.restype = wintypes.BOOL
-
-        self.gdi32.SetDeviceGammaRamp.argtypes = [wintypes.HDC, ctypes.c_void_p]
-        self.gdi32.SetDeviceGammaRamp.restype = wintypes.BOOL
-
-        self.gdi32.GetDeviceGammaRamp.argtypes = [wintypes.HDC, ctypes.c_void_p]
-        self.gdi32.GetDeviceGammaRamp.restype = wintypes.BOOL
-
-    def build_ramp(
-        self,
-        brightness: float,
-        contrast: float,
-        gamma: float = 1.0,
-        temperature: int = 6500,
-        shadow: float = 0.0,
-    ) -> tuple[list[int], list[int], list[int]]:
-        brightness = clamp(brightness, 0.5, 2.0)
-        contrast = clamp(contrast, 0.3, 2.0)
-        gamma = clamp(gamma, 0.5, 2.5)
-        temperature = int(clamp(temperature, 3000, 10000))
-        shadow = clamp(float(shadow), 0.0, 0.25)
-
-        red_multiplier, green_multiplier, blue_multiplier = kelvin_to_rgb_multipliers(temperature)
-
-        red = []
-        green = []
-        blue = []
-
-        for i in range(256):
-            x = i / 255.0
-
-            # 1) Контраст вокруг 0.5
-            x = 0.5 + (x - 0.5) * contrast
-
-            # 2) Яркость
-            x = x * brightness
-
-            # 3) Гамма — обрабатываем отрицательные значения корректно
-            if x <= 0.0:
-                x = 0.0
-            else:
-                # гамма работает только на положительной части,
-                # верхнюю часть НЕ клипуем здесь, чтобы яркость
-                # реально влияла после умножения на температуру
-                x = x ** (1.0 / gamma)
-
-            # 4) Shadow Boost — поднимаем только тени, света не трогаем.
-            # Подъём затухает кубом к белому и потому не даёт изломов и
-            # «серой пелены»: (1-x)^3 на x=0.75 даёт всего 1.5% подъёма.
-            # Максимум 0.25 держит кривую монотонной (производная ≥ 0.25).
-            if shadow > 0.0 and 0.0 <= x < 1.0:
-                x = x + shadow * (1.0 - x) ** 3
-
-            # 5) Температура — каждый канал отдельно
-            r_val = x * red_multiplier
-            g_val = x * green_multiplier
-            b_val = x * blue_multiplier
-
-            # 6) Финальный клип — только сейчас
-            r = int(clamp(r_val, 0.0, 1.0) * 65535)
-            g = int(clamp(g_val, 0.0, 1.0) * 65535)
-            b = int(clamp(b_val, 0.0, 1.0) * 65535)
-
-            red.append(r)
-            green.append(g)
-            blue.append(b)
-
-        return red, green, blue
-
-    @staticmethod
-    def ramp_array(red: list[int], green: list[int], blue: list[int]):
-        gamma_array_type = ctypes.c_ushort * (3 * 256)
-        gamma_array = gamma_array_type()
-
-        for i in range(256):
-            gamma_array[i] = red[i]
-            gamma_array[256 + i] = green[i]
-            gamma_array[512 + i] = blue[i]
-
-        return gamma_array
-
-    @staticmethod
-    def ramp_max_diff(left, right) -> int:
-        """Максимальное расхождение двух рамп по всем каналам (0..65535)."""
-        return max(
-            max(abs(a - b) for a, b in zip(left_channel, right_channel))
-            for left_channel, right_channel in zip(left, right)
-        )
-
-    def _display_dc_names(self) -> tuple[str, ...]:
-        """DC дисплеев: «DISPLAY» (основной) и \\\\.\\DISPLAY1..16 (пропуски бывают)."""
-        return ("DISPLAY",) + tuple(f"\\\\.\\DISPLAY{i}" for i in range(1, 17))
-
-    def _set_on_hdc(self, hdc, gamma_array) -> bool:
-        try:
-            return bool(self.gdi32.SetDeviceGammaRamp(hdc, ctypes.byref(gamma_array)))
-        except Exception:  # noqa: BLE001 — сбой драйвера не должен ронять окно
-            return False
-
-    def _read_from_hdc(self, hdc):
-        gamma_array = (ctypes.c_ushort * (3 * 256))()
-
-        try:
-            ok = self.gdi32.GetDeviceGammaRamp(hdc, ctypes.byref(gamma_array))
-        except Exception:  # noqa: BLE001
-            return None
-
-        if not ok:
-            return None
-
-        return (
-            [gamma_array[i] for i in range(256)],
-            [gamma_array[256 + i] for i in range(256)],
-            [gamma_array[512 + i] for i in range(256)],
-        )
-
-    def apply(
-        self,
-        brightness: float,
-        contrast: float,
-        gamma: float = 1.0,
-        temperature: int = 6500,
-        shadow: float = 0.0,
-    ) -> bool:
-        gamma_array = self.ramp_array(
-            *self.build_ramp(brightness, contrast, gamma, temperature, shadow))
-
-        # 1) прежний путь: DC всего экрана (принимает гамму у большинства систем)
-        hdc = self.user32.GetDC(None)
-
-        if hdc:
-            try:
-                if self._set_on_hdc(hdc, gamma_array):
-                    return True
-            finally:
-                self.user32.ReleaseDC(None, hdc)
-
-        # 2) запасной путь: DC отдельных дисплеев — некоторые драйверы
-        #    принимают гамму только так (screen DC отвечает FALSE)
-        applied = False
-
-        for name in self._display_dc_names():
-            hdc = self.gdi32.CreateDCW(name, None, None, None)
-
-            if not hdc:
-                continue
-
-            try:
-                if self._set_on_hdc(hdc, gamma_array):
-                    applied = True
-            finally:
-                self.gdi32.DeleteDC(hdc)
-
-        return applied
-
-    def read_current(self):
-        """Фактическая рампа дисплея или None, если система её не отдаёт."""
-        hdc = self.user32.GetDC(None)
-
-        if hdc:
-            try:
-                current = self._read_from_hdc(hdc)
-            finally:
-                self.user32.ReleaseDC(None, hdc)
-
-            if current is not None:
-                return current
-
-        for name in self._display_dc_names():
-            hdc = self.gdi32.CreateDCW(name, None, None, None)
-
-            if not hdc:
-                continue
-
-            try:
-                current = self._read_from_hdc(hdc)
-            finally:
-                self.gdi32.DeleteDC(hdc)
-
-            if current is not None:
-                return current
-
-        return None
-
-    def reset(self) -> bool:
-        return self.apply(1.0, 1.0, 1.0, 6500)
 
 
 class HotkeyManager(QObject):
@@ -1213,27 +976,6 @@ class TemperatureSlider(QSlider):
 
         painter.end()
         super().paintEvent(event)
-
-
-class AppComboBox(QComboBox):
-    """QComboBox с собственной стрелкой (в QSS её не нарисовать без картинки)."""
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-
-        cx = self.width() - 21
-        cy = self.height() / 2.0
-
-        pen = QPen(QColor(th.ACCENT if self.underMouse() else th.MUTED), 1.6)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        painter.setPen(pen)
-
-        painter.drawLine(QPointF(cx - 4.5, cy - 2), QPointF(cx, cy + 2.5))
-        painter.drawLine(QPointF(cx, cy + 2.5), QPointF(cx + 4.5, cy - 2))
 
 
 class CurveWidget(QWidget):
@@ -1730,7 +1472,8 @@ class NavItem(QWidget):
         self.key = key
         self.icon_name = icon_name
         self.setObjectName("NavItem")
-        self.setFixedHeight(36)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setMinimumHeight(32)
         self.setCursor(Qt.PointingHandCursor)
         # пункт меню должен быть достижим с клавиатуры: раньше Tab его пропускал,
         # и в раздел можно было попасть только мышью
@@ -1757,7 +1500,13 @@ class NavItem(QWidget):
         if badge:
             self.badge = QLabel(badge)
             self.badge.setObjectName("NavBadge")
-            lay.addWidget(self.badge)
+            lay.addWidget(self.badge, 0, Qt.AlignVCenter)
+
+    def sizeHint(self):  # noqa: N802
+        # Низкое окно оставляет доступными обе кнопки горячих клавиш без прокрутки.
+        size = super().sizeHint()
+        size.setHeight(36)
+        return size
 
     def set_badge(self, text: str) -> None:
         """Обновить бейдж справа (пустая строка — бейдж скрыт)."""
@@ -1769,7 +1518,7 @@ class NavItem(QWidget):
         if self.badge is None:
             self.badge = QLabel(text)
             self.badge.setObjectName("NavBadge")
-            self.layout().addWidget(self.badge)
+            self.layout().addWidget(self.badge, 0, Qt.AlignVCenter)
         else:
             self.badge.setText(text)
         self.badge.show()
@@ -1779,9 +1528,11 @@ class NavItem(QWidget):
         if self.icon_name:
             color = th.INK if on else th.MUTED
             self.icon_label.setPixmap(gd_icons.icon(self.icon_name, 15, color).pixmap(15, 15))
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.update()
+        # Qt кэширует и дочерний селектор [active] QLabel отдельно.
+        for widget in (self, self.text_label):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
 
     def mousePressEvent(self, event):  # noqa: N802
         if event.button() == Qt.LeftButton:
@@ -1876,7 +1627,7 @@ class TitleBar(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, GammaControls, AutoProfiles, PerformanceControls):
     def __init__(self):
         super().__init__()
 
@@ -1910,6 +1661,8 @@ class MainWindow(QMainWindow):
         # сторож гаммы: система (сон, блокировка, смена режима) может сбросить
         # рампу — сверяем факт с целью и возвращаем своё
         self._gamma_applied_ok = False
+        self._gamma_bypassed = False
+        self._auto_display = None
         self._gamma_applied_values = None   # что приложение фактически поставило на экран
         self.gamma_watch_timer = QTimer(self)
         self.gamma_watch_timer.setInterval(GAMMA_WATCH_INTERVAL_MS)
@@ -1932,8 +1685,8 @@ class MainWindow(QMainWindow):
         self._ddc = None
         self._ddc_monitor = None
         self._ddc_loading = False
-        self._ddc_pending = 0
-        self._ddc_last_ok = 0
+        self._ddc_pending = None
+        self._ddc_last_ok = None
         self._ddc_timer = QTimer(self)
         self._ddc_timer.setSingleShot(True)
         self._ddc_timer.setInterval(300)
@@ -1956,12 +1709,19 @@ class MainWindow(QMainWindow):
         # ради него приложение и открывают. Прежняя вкладка не запоминается —
         # ключ last_page убран из настроек, чтобы не копить мёртвое значение.
         self.build_ui()
+        from gd_session_ui import Session
+        self.changes = Session(self)
+        self._power_page.record_device_change = self.changes.record_device
+        self._gpu_page.record_device_change = self.changes.record_device
+        self.changes.notify()
         self.build_tray()
         # RegisterHotKey привязывает сочетания к HWND: без окна WM_HOTKEY не
         # придёт. winId() создаёт нативное окно, если его ещё нет.
         self.hotkey_manager.set_window(int(self.winId()))
         gd_boot.mark("init:tray")
         self.start_rules()
+        from gd_autoclean import AutoClean
+        self._autoclean = AutoClean(self)
         self.start_quiet_hour()
         gd_boot.mark("init:rules")
         # тема уже применена до сборки окна (см. main()): страницы собраны со
@@ -2185,10 +1945,16 @@ class MainWindow(QMainWindow):
 
             msg = wintypes.MSG.from_address(int(message))
             if msg.message == 0x007E or (msg.message == 0x0218 and int(msg.wParam) in (7, 18)):
+                # Смена Гц тоже вызывает WM_DISPLAYCHANGE. Не закрывать DDC-дескриптор,
+                # по которому только что сняли значения для возврата после игры.
+                if msg.message == 0x007E and (self._hz_busy or getattr(self, "_change_locked", False)):
+                    return True, 0
                 self._refresh_ddc()
+                self._start_hz_probe()
                 return True, 0
             if msg.message == gd_hotkeys.WM_HOTKEY:
-                self.hotkey_manager.dispatch(int(msg.wParam))
+                if not getattr(self, "_change_locked", False):
+                    self.hotkey_manager.dispatch(int(msg.wParam))
                 return True, 0
             taskbar = _taskbar_created_message()
             if taskbar and msg.message == taskbar:
@@ -2349,7 +2115,7 @@ class MainWindow(QMainWindow):
         preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.setSpacing(th.SPACE_S)
 
-        self.preset_combo = AppComboBox()
+        self.preset_combo = QComboBox()
         self.preset_combo.setMinimumHeight(42)
         self.preset_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.refresh_preset_combo()
@@ -2373,11 +2139,11 @@ class MainWindow(QMainWindow):
 
         self.reset_button = QPushButton()
         self.bind_text(self.reset_button, "Сброс")
-        self.reset_button.setObjectName("GhostButton")
+        self.reset_button.setObjectName("Segment")
 
         self.delete_button = QPushButton()
         self.bind_text(self.delete_button, "Удалить")
-        self.delete_button.setObjectName("GhostButton")
+        self.delete_button.setObjectName("DangerButton")
 
         self.cat_button = QPushButton()
         self.bind_text(self.cat_button, "Кошачье зрение")
@@ -2396,6 +2162,14 @@ class MainWindow(QMainWindow):
         preset_actions.addWidget(self.cat_button)
 
         presets_layout.addLayout(preset_actions)
+
+        self.bypass_button = QPushButton()
+        self.bind_text(self.bypass_button, "Без коррекции цвета")
+        self.bind_tooltip(self.bypass_button, "Вернуть таблицу цвета, которая была до запуска. Повторное нажатие вернёт коррекцию.")
+        self.bypass_button.setObjectName("ToggleButton")
+        self.bypass_button.setCheckable(True)
+        self.bypass_button.clicked.connect(self.toggle_bypass)
+        presets_layout.addWidget(self.bypass_button)
 
         left_layout.addWidget(presets_card)
 
@@ -2798,6 +2572,9 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._build_titlebar())
+        from gd_modes_ui import TrialBar
+        self.trial_bar = TrialBar(self)
+        root.addWidget(self.trial_bar)
 
         side_wrap = QWidget()
         side_wrap.setObjectName("SidebarWrap")
@@ -2999,6 +2776,7 @@ class MainWindow(QMainWindow):
         """
         bar = TitleBar(self)
         bar.setObjectName("TitleBar")
+        bar.setAttribute(Qt.WA_StyledBackground, True)
         bar.setFixedHeight(42)
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(th.SPACE_M, 0, th.SPACE_S, 0)
@@ -3033,16 +2811,18 @@ class MainWindow(QMainWindow):
         self._tb_mode.clicked.connect(self._show_cpu_page)
         lay.addWidget(self._tb_mode)
 
+        self._title_actions = {}
         for name, tip, slot in (
-            ("palette", "Палитра команд (Ctrl+Alt+G)", self.open_palette),
+            ("palette", "Палитра команд", self.open_palette),
             ("journal", "Журнал изменений", self.open_journal),
             ("theme", "Переключить тему", self.toggle_theme),
         ):
             btn = QPushButton()
             btn.setObjectName("TitleBtn")
             btn.setFixedSize(34, 28)
-            btn.setIcon(gd_icons.icon(name, 15, "#8A8A8A"))
-            btn.setIconSize(QSize(15, 15))
+            self._title_actions[name] = btn
+            btn.setIcon(gd_icons.icon(name, 16, th.INK2))
+            btn.setIconSize(QSize(16, 16))
             btn.setToolTip(i18n.t(tip))
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(slot)
@@ -3202,7 +2982,7 @@ class MainWindow(QMainWindow):
                     name = i18n.t(str(meta.get("name") or pid).upper())
         except Exception:  # noqa: BLE001
             pass
-        self._tb_mode.setText(f"{i18n.t('Режим:')} {name or i18n.t('не применён')}  \u25be")
+        self._tb_mode.setText(f"CPU: {name or i18n.t('не применён')}  \u25be")
 
     def _add_page(self, widget, key: str, factory=None):
         """Страница в стек с шапкой (заголовок + подпись) — как в макете A.
@@ -3231,6 +3011,8 @@ class MainWindow(QMainWindow):
         head_lay.addWidget(sub)
         outer.addWidget(head)
         slot = None             # место экрана: у ленивых — пустая прокрутка
+        if key == "tab.home":
+            head.hide()  # Заголовок главной страницы — активный режим.
         if widget is not None and isinstance(widget, QScrollArea):
             outer.addWidget(widget, 1)
         else:
@@ -3463,10 +3245,9 @@ class MainWindow(QMainWindow):
                 sep.setFrameShape(QFrame.VLine)
                 sep.setFixedHeight(14)
                 lay.addWidget(sep)
-        lay.addStretch(1)
-        self._sb_hints = QLabel(i18n.t("status.hints"))
-        self._sb_hints.setObjectName("StatusHint")
-        lay.addWidget(self._sb_hints)
+        from gd_hotkeys_ui import ShortcutHints
+        self._sb_hints = ShortcutHints(self.config)
+        lay.addWidget(self._sb_hints, 1)
 
         self._sb_timer = QTimer(self)
         self._sb_timer.timeout.connect(self._refresh_statusbar)
@@ -3543,7 +3324,8 @@ class MainWindow(QMainWindow):
         сон, TDR и сброс драйвера возвращали номинал молча, и применённый
         профиль в трее выглядел рабочим. Тик тот же — двухсекундный.
         """
-        if self.is_quitting:
+        if self.is_quitting or getattr(self, "_change_locked", False) or (
+                getattr(self, "changes", None) and self.changes.owns("gpu")):
             return              # на выходе приложение само решает судьбу лимита
         page = getattr(self, "_gpu_page", None)
         if page is None:
@@ -3580,7 +3362,7 @@ class MainWindow(QMainWindow):
         self.tray.showRequested.connect(self.show_window)
         self.tray.cpuProfileRequested.connect(self.on_cpu_profile)
         self.tray.gpuProfileRequested.connect(self.on_gpu_profile)
-        self.tray.perfToggleRequested.connect(self._on_perf_toggle)
+        self.tray.perfToggleRequested.connect(lambda: self._on_perf_toggle(source=i18n.t("трей")))
         self.tray.paletteRequested.connect(self.open_palette)
         self.tray.journalRequested.connect(self.open_journal)
         self.tray.diagnoseRequested.connect(self.open_diagnose_tab)
@@ -3633,12 +3415,15 @@ class MainWindow(QMainWindow):
         import gd_bg
         import gd_rules
 
+        if not gd_rules.bind_presets(self.config["presets"]):
+            self.set_status(i18n.t("Не удалось обновить привязки правил."), ok=False)
         self._rule_engine = gd_rules.RuleEngine()
-        self._rule_engine.prime()
+        self._rule_engine.prime(watch_processes="procs" in gd_rules.env_need())
         # окружение правил (список процессов, питание, загрузка) снимаем в фоне:
         # psutil.process_iter в GUI-потоке каждые 3 с — это фризы
         self._rule_env = gd_bg.periodic(self, 3000, self._collect_rule_env, self._apply_rule_env)
         self._rule_env.trigger()
+        self._rule_env.start()
         self._rule_timer = QTimer(self)
         self._rule_timer.setInterval(3000)
         self._rule_timer.timeout.connect(self._rules_tick)
@@ -3670,7 +3455,7 @@ class MainWindow(QMainWindow):
         """Проверить правила и применить сработавшие."""
         import gd_rules
 
-        if getattr(self, "_reset_running", False):
+        if getattr(self, "_reset_running", False) or getattr(self, "_change_locked", False):
             return
         rules = gd_rules.load_rules()
         fired = self._rule_engine.evaluate(rules)
@@ -3734,18 +3519,8 @@ class MainWindow(QMainWindow):
         kind = action.get("kind")
         name = rule.get("name") or "правило"
         try:
-            if kind == "cpu_profile":
-                self._power_page.apply_profile(action.get("profile"), source="правило")
-                return i18n.t("«{v0}»: профиль CPU применён", v0=name)
-            if kind == "cpu_restore":
-                self._power_page.apply_profile("restore", source="правило")
-                return i18n.t("«{v0}»: схема CPU возвращена", v0=name)
-            if kind == "gpu_profile":
-                self._gpu_page.apply_profile(action.get("profile"), source="правило")
-                return i18n.t("«{v0}»: профиль GPU применён", v0=name)
-            if kind == "gpu_restore":
-                self._gpu_page.apply_profile("restore", source="правило")
-                return i18n.t("«{v0}»: лимит GPU возвращён", v0=name)
+            if kind in ("cpu_profile", "gpu_profile", "cpu_restore", "gpu_restore"):
+                return run_rule(self, rule)
             if kind == "purge_standby":
                 self._rule_purge(rule)
                 return None
@@ -3753,10 +3528,13 @@ class MainWindow(QMainWindow):
                 self._rule_set_dns(rule)
                 return None
             if kind == "gamma_preset":
-                index = safe_int(action.get("preset"), -1)
                 presets = self.config.get("presets") or []
+                index = gd_presets.resolve(presets, action)
                 if not 0 <= index < len(presets):
                     raise ValueError(i18n.t("пресет №{v0} не найден", v0=index + 1))
+                if getattr(self, "changes", None) is not None:
+                    self.changes.rule_gamma(rule, index)
+                    return None
                 self.apply_preset_by_index(index, auto=True)
                 return i18n.t("«{v0}»: пресет гаммы «{v1}» включён", v0=name,
                               v1=presets[index].get("name", f"#{index + 1}"))
@@ -3866,16 +3644,16 @@ class MainWindow(QMainWindow):
         self._rule_dns_workers = workers
 
     # -- действия из трея --------------------------------------------------
-    def on_cpu_profile(self, pid):
-        """Применение профиля CPU из трея (действие, а не загрузка пресета)."""
+    def on_cpu_profile(self, pid, *, source=None):
+        """Применение профиля CPU из трея или палитры."""
         try:
-            self._power_page.apply_profile(pid, source="трей")
+            self._power_page.apply_profile(pid, source=source or i18n.t("трей"))
         except Exception as exc:  # noqa: BLE001
             self._report_failure(i18n.t("Профиль не применён: {v0}", v0=exc))
 
-    def on_gpu_profile(self, name):
+    def on_gpu_profile(self, name, *, source=None):
         try:
-            self._gpu_page.apply_profile(name, source="трей")
+            self._gpu_page.apply_profile(name, source=source or i18n.t("трей"))
         except Exception as exc:  # noqa: BLE001
             self._report_failure(i18n.t("Профиль GPU не применён: {v0}", v0=exc))
 
@@ -3884,6 +3662,12 @@ class MainWindow(QMainWindow):
 
         self._palette = CommandPalette(self)
         self._palette.exec_()
+
+    def can_undo_change(self, entry):
+        return self.changes.can_undo(entry)
+
+    def undo_change(self, entry, finished):
+        self.changes.undo(entry, finished)
 
     def open_journal(self):
         from gd_journal_ui import JournalDialog
@@ -4000,6 +3784,8 @@ class MainWindow(QMainWindow):
             self.update_value_labels()
         for item in getattr(self, "_nav_items", {}).values():
             item.set_active(bool(item.property("active")))
+        for icon, button in self._title_actions.items():
+            button.setIcon(gd_icons.icon(icon, 16, th.INK2))
         for widget_name in ("gamma_scale", "curve", "preset_combo"):
             widget = getattr(self, widget_name, None)
             if widget is not None:
@@ -4030,6 +3816,9 @@ class MainWindow(QMainWindow):
         """Сменить язык интерфейса (ТЗ 5). Динамически обновляем оболочку."""
         was_ready = self.status_label.text() == i18n.t("Готово")
         name = i18n.set_language(name, self.config, save_config)
+        self.trial_bar.retranslate()
+        if getattr(self, "_home_page", None) is not None:
+            self._home_page.retranslate()
         if was_ready:
             # через set_status: он же снимает цвет тревоги, оставшийся от отказа
             self.set_status(i18n.t("Готово"))
@@ -4066,7 +3855,7 @@ class MainWindow(QMainWindow):
         self._retranslate_page_heads()
         hints = getattr(self, "_sb_hints", None)
         if hints is not None:
-            hints.setText(i18n.t("status.hints"))
+            hints.refresh(self.config)
         self._foot_state = None          # подпись фута переводим заново
         self._sync_foot()
         # пункты меню пересоздаются, а Qt кладёт новые виджеты в конец кольца фокуса:
@@ -4091,6 +3880,9 @@ class MainWindow(QMainWindow):
             return
         import gd_helper
 
+        session = getattr(self, "changes", None)
+        if session is not None and session.before_reset(on_done):
+            return
         self._reset_running = True
         self._reset_callback = on_done
         self._reset_report = None
@@ -4101,6 +3893,7 @@ class MainWindow(QMainWindow):
         self.animation_data = None
         self._auto_prev_index = None
         self._cancel_cat_vision()
+        self._auto_display = None
         self._quiet_prev = None
         self._quiet_generation = getattr(self, "_quiet_generation", 0) + 1
         self._gamma_pending = None
@@ -4224,6 +4017,8 @@ class MainWindow(QMainWindow):
             gpu_page.reset_completed()
         if utils is not None:
             utils._load_auto()
+        if getattr(self, "_autoclean", None) is not None:
+            self._autoclean.reload()
         for page in (power_page, gpu_page, rules_page):
             if callable(getattr(page, "set_resetting", None)):
                 page.set_resetting(False)
@@ -4247,6 +4042,7 @@ class MainWindow(QMainWindow):
         import gd_profiles
 
         if (getattr(self, "_reset_running", False) or getattr(self, "is_quitting", False)
+                or getattr(self, "_change_locked", False)
                 or gd_bg.is_running(getattr(self, "_quiet_cpu_worker", None))):
             return
         q = gd_profiles.load_quiet()
@@ -4269,6 +4065,7 @@ class MainWindow(QMainWindow):
         self._quiet_change(q, target, False)
 
     def _quiet_change(self, q, target, entering):
+        import gd_devices
         import gd_journal
         import gd_profiles
         import gd_toast
@@ -4299,17 +4096,24 @@ class MainWindow(QMainWindow):
         if not gd_profiles.save_quiet(q):
             self.set_status(i18n.t(
                 "Тихий час: состояние не сохранено — файл quiet_hour.json недоступен для записи."), ok=False)
-        self.apply_values(target["brightness"], target["contrast"], target["gamma"], target["temperature"],
-                          shadow=target.get("shadow", 0), save=False,
-                          on_done=lambda ok: finished("gamma", ok))
+        gamma_action(self, i18n.t("тихий час"), self.apply_values, target["brightness"], target["contrast"],
+                     target["gamma"], target["temperature"], shadow=target.get("shadow", 0), save=False,
+                     on_done=lambda ok: finished("gamma", ok), automatic=True)
         client = getattr(getattr(self, "_power_page", None), "client", None)
         if client is None:
             finished("cpu", False)
-        else:
-            command = {"cmd": "apply", "profile": "eco"} if entering else {"cmd": "restore"}
-            self._quiet_cpu_worker = gd_bg.submit(
-                lambda: client.call(command, timeout=None),
-                lambda result: finished("cpu", result.get("ok")), parent=self)
+            return
+
+        def cpu_done(result):
+            confirmed = isinstance(result, dict) and result.get("ok") is True
+            if confirmed and self._quiet_generation == generation and hasattr(self, "changes"):
+                self.changes.record_device("cpu", result["before"], result["after"], i18n.t("питание CPU"),
+                                           i18n.t("тихий час"), restore=not entering)
+            finished("cpu", confirmed)
+
+        command = {"cmd": "apply", "profile": "eco"} if entering else {"cmd": "restore"}
+        self._quiet_cpu_worker = gd_bg.submit(
+            lambda: gd_devices.perform("cpu", client, command), cpu_done, parent=self)
 
     def open_rules_tab(self):
         """Открыть «Правила» — теперь раздел внутри «Утилит»."""
@@ -4336,6 +4140,7 @@ class MainWindow(QMainWindow):
     def reload_hotkeys(self) -> None:
         """Перечитать сочетания после правки в панели «Клавиши»."""
         self.hotkey_manager.register(self.config)
+        self._sb_hints.refresh(self.config)
 
     def open_diagnose_tab(self):
         """Открыть вкладку «Диагностика» — из трея, когда «что-то не работает»."""
@@ -4404,434 +4209,20 @@ class MainWindow(QMainWindow):
             pass
 
     def bind_hotkeys(self):
-        self.hotkey_manager.nextPreset.connect(self.next_preset)
-        self.hotkey_manager.prevPreset.connect(self.prev_preset)
-        self.hotkey_manager.resetRequested.connect(self.reset_all)
-        self.hotkey_manager.catVisionRequested.connect(self.toggle_cat_vision)
-        self.hotkey_manager.presetRequested.connect(self.apply_preset_by_index)
+        def color(action):
+            return lambda *args: gamma_action(self, i18n.t("горячая клавиша"), action, *args)
+
+        self.hotkey_manager.nextPreset.connect(color(self.next_preset))
+        self.hotkey_manager.prevPreset.connect(color(self.prev_preset))
+        self.hotkey_manager.resetRequested.connect(color(self.reset_all))
+        self.hotkey_manager.catVisionRequested.connect(color(self.toggle_cat_vision))
+        self.hotkey_manager.presetRequested.connect(color(self.apply_preset_by_index))
         self.hotkey_manager.paletteRequested.connect(self.open_palette)
         self.hotkey_manager.perfToggle.connect(self._on_perf_toggle)
         self.hotkey_manager.resetEverythingRequested.connect(self.stop_crane)
         self.hotkey_manager.error.connect(self.set_status)
 
         self.hotkey_manager.register(self.config)
-
-    def _on_perf_toggle(self):
-        """Горячая клавиша: переключить ограничения CPU и GPU (пара профилей).
-
-        Что применять — settings.perf_profiles (диалог «Глобальные клавиши»);
-        пустой профиль в блоке = «этот блок не трогаем». Звук — характерный
-        отклик на нажатие (settings.perf_sound): низкий — ограничение включено,
-        высокий — снято.
-        """
-        import gd_journal
-
-        report = gd_perf.toggle(self.config, getattr(self, "_power_page", None),
-                                getattr(self, "_gpu_page", None))
-        # галка трея — по факту, а не по намерению: клик по пункту меню сам
-        # переключает галочку, а половина пары могла и не примениться
-        tray = getattr(self, "tray", None)
-        if tray is not None:
-            try:
-                tray.set_perf_limited(report["limited"] if report["ok"]
-                                      else not report["limited"])
-            except Exception:  # noqa: BLE001
-                pass
-        if not report["ok"]:
-            fail_text = (i18n.t("Переключатель производительности: {v0}",
-                                v0="; ".join(report["errors"])) if report["errors"]
-                         else i18n.t("Переключатель производительности: профили не заданы"))
-            self.set_status(fail_text, ok=False)
-            # Тост: горячая клавиша и пункт трея срабатывают и при свёрнутом окне —
-            # без него отклик был бы только звуком (а его можно выключить).
-            import gd_toast
-
-            gd_toast.show_toast(fail_text, "warn")
-            return
-
-        self._save_config()
-
-        state_text = (i18n.t("ограничение включено") if report["limited"]
-                      else i18n.t("ограничение снято"))
-        self._play_perf_sound(report["limited"])
-
-        status = i18n.t("Переключатель производительности: {v0}", v0=state_text)
-        if report["errors"]:
-            status += " — " + "; ".join(report["errors"])
-        partial = bool(report["errors"])
-        self.set_status(status, ok=not partial)
-        import gd_toast
-
-        gd_toast.show_toast(status, "warn" if partial else "ok")
-
-        try:
-            gd_journal.record(
-                "perf_toggle", state_text,
-                i18n.t("Ограничение") if not report["limited"] else i18n.t("Производительность"),
-                i18n.t("Ограничение") if report["limited"] else i18n.t("Производительность"),
-                why=i18n.t("горячая клавиша"), source=i18n.t("горячая клавиша"))
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _play_perf_sound(self, limited: bool) -> None:
-        """Характерный звук переключателя (выключается настройкой perf_sound)."""
-        try:
-            if bool(self.config.get("settings", {}).get("perf_sound", True)):
-                gd_perf.play_sound(limited)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def values_from_ui(self) -> tuple[float, float, float, int]:
-        brightness = self.brightness_slider.value() / 100.0
-        contrast = self.contrast_slider.value() / 100.0
-        gamma = self.gamma_slider.value() / 100.0
-        temperature = self.temperature_slider.value()
-
-        return brightness, contrast, gamma, temperature
-
-    def shadow_strength(self) -> int:
-        """Сила Shadow Boost в процентах шкалы (0..100), не в единицах кривой."""
-        slider = getattr(self, "shadow_slider", None)
-        return int(slider.value()) if slider is not None else 0
-
-    def shadow_from_ui(self) -> float:
-        """Значение для кривой: 0..0.25."""
-        return self.shadow_strength() / 100.0 * 0.25
-
-    def set_ui_values(
-        self,
-        brightness: float,
-        contrast: float,
-        gamma: float,
-        temperature: int,
-        apply_now: bool = True,
-        save: bool = True,
-        shadow: int | None = None,
-    ):
-        brightness = clamp(brightness, 0.5, 2.0)
-        contrast = clamp(contrast, 0.3, 2.0)
-        gamma = clamp(gamma, 0.5, 2.5)
-        temperature = int(clamp(temperature, 3000, 10000))
-
-        sliders = (
-            self.brightness_slider,
-            self.contrast_slider,
-            self.gamma_slider,
-            self.temperature_slider,
-            self.shadow_slider,
-        )
-
-        for slider in sliders:
-            slider.blockSignals(True)
-
-        self.brightness_slider.setValue(int(round(brightness * 100)))
-        self.contrast_slider.setValue(int(round(contrast * 100)))
-        self.gamma_slider.setValue(int(round(gamma * 100)))
-        self.temperature_slider.setValue(int(temperature))
-        if shadow is not None:
-            self.shadow_slider.setValue(int(clamp(int(shadow), 0, 100)))
-
-        for slider in sliders:
-            slider.blockSignals(False)
-
-        self.update_value_labels()
-
-        if apply_now:
-            self.apply_values(brightness, contrast, gamma, temperature, save=save)
-
-    def update_value_labels(self):
-        brightness, contrast, gamma, temperature = self.values_from_ui()
-
-        self.set_value_text(self.brightness_value, int(round(brightness * 100)), "%")
-        self.set_value_text(self.contrast_value, int(round(contrast * 100)), "%")
-        self.set_value_text(self.shadow_value, self.shadow_strength(), "%")
-        self.set_value_text(self.gamma_value, int(round(gamma * 100)), "%", big=True)
-        self.set_value_text(self.temperature_value, int(temperature), "K")
-
-        self.gamma_scale.set_current(int(round(gamma * 100)))
-        self.curve.set_values(brightness, contrast, gamma, temperature, self.shadow_from_ui())
-
-    def on_slider_changed(self):
-        # ручная правка при активном «кошачьем зрении» снимает режим без отката:
-        # значения, которые пользователь только что выставил, — его решение,
-        # а возврат к прежним при следующем клике был бы сюрпризом
-        self._cancel_cat_vision(announce=True)
-
-        self.update_value_labels()
-
-        brightness, contrast, gamma, temperature = self.values_from_ui()
-        self.apply_values(brightness, contrast, gamma, temperature, save=True)
-
-    def apply_values(
-        self,
-        brightness: float,
-        contrast: float,
-        gamma: float,
-        temperature: int,
-        save: bool = True,
-        shadow: int | None = None,
-        on_done=None,
-    ):
-        strength = self.shadow_strength() if shadow is None else int(clamp(shadow, 0, 100))
-        values = (brightness, contrast, gamma, int(temperature), strength)
-        callbacks = getattr(self, "_gamma_callbacks", [])
-        previous = getattr(self, "_gamma_pending", None)
-        if previous is not None and previous != values:
-            self._gamma_callbacks = [(v, cb) for v, cb in callbacks if v != previous]
-            for target, callback in callbacks:
-                if target == previous:
-                    callback(False)
-        else:
-            self._gamma_callbacks = callbacks
-        if on_done is not None:
-            self._gamma_callbacks.append((values, on_done))
-        self._gamma_pending = values
-        self._submit_gamma()
-
-        if save:
-            self.config["settings"]["current"] = {
-                "brightness": round(brightness, 4),
-                "contrast": round(contrast, 4),
-                "gamma": round(gamma, 4),
-                "temperature": int(temperature),
-                "shadow": int(strength),
-            }
-            self._save_config()
-
-    def _submit_gamma(self):
-        if getattr(self, "_gamma_busy", False) or self._gamma_pending is None:
-            return
-        values = self._gamma_pending
-        self._gamma_pending = None
-        self._gamma_busy = True
-        controller = self.gamma_controller
-
-        def work():
-            b, c, g, t, strength = values
-            return {"values": values, "ok": bool(controller.apply(b, c, g, t, strength / 400.0))}
-
-        gd_bg.submit(work, self._gamma_done, parent=self)
-
-    def _gamma_done(self, result):
-        self._gamma_busy = False
-        self._gamma_applied_ok = bool(result.get("ok"))
-        if result.get("values") is not None:
-            self._gamma_applied_values = result["values"]
-        if not self._gamma_applied_ok and self._gamma_pending is None:
-            self.set_status(self._gamma_failure_status(), ok=False)
-        if getattr(self, "_reset_wait_gamma", False) and self._gamma_pending is None:
-            reset_ok = self._gamma_applied_ok and result.get("values") == (1.0, 1.0, 1.0, 6500, 0)
-            self._reset_gamma_done(reset_ok, "" if reset_ok else i18n.t("гамма не применена"))
-        callbacks = getattr(self, "_gamma_callbacks", [])
-        completed = result.get("values")
-        matching = [(v, cb) for v, cb in callbacks if v == completed or (completed is None and v != self._gamma_pending)]
-        self._gamma_callbacks = [(v, cb) for v, cb in callbacks if (v, cb) not in matching]
-        for _values, callback in matching:
-            callback(self._gamma_applied_ok)
-        self._submit_gamma()
-
-    def _gamma_failure_status(self) -> str:
-        """Честно объясняем отказ: чаще всего Windows не даёт менять гамму при HDR."""
-        if gd_display.hdr_active():
-            return i18n.t(
-                "Гамма не применяется: на мониторе включён HDR — Windows не разрешает менять гамму, пока HDR активен."
-            )
-
-        return i18n.t("Гамма не применяется: система или драйвер блокируют изменение гаммы.")
-
-
-    def refresh_preset_combo(self):
-        if not hasattr(self, "preset_combo"):
-            return
-
-        current_index = self.preset_combo.currentIndex()
-
-        self.preset_combo.blockSignals(True)
-        self.preset_combo.clear()
-
-        for preset in self.config["presets"]:
-            name = preset.get("name", "Unnamed")
-            hotkey = preset.get("hotkey", "")
-
-            if hotkey:
-                self.preset_combo.addItem(f"{name}  [{hotkey}]")
-            else:
-                self.preset_combo.addItem(name)
-
-        if self.preset_combo.count() > 0:
-            safe_index = max(0, min(current_index, self.preset_combo.count() - 1))
-            self.preset_combo.setCurrentIndex(safe_index)
-
-        self.preset_combo.blockSignals(False)
-
-    def on_preset_selected(self, index: int):
-        if index < 0:
-            return
-
-        self.apply_preset_by_index(index)
-
-    def apply_preset_by_index(self, index: int, auto: bool = False):
-        if getattr(self, "_reset_running", False):
-            return
-        presets = self.config["presets"]
-
-        if not presets:
-            return
-
-        if index < 0 or index >= len(presets):
-            return
-
-        # ручной выбор пресета отменяет авто-возврат: следующая смена окна
-        # не должна «откатывать» то, что человек выбрал сам
-        if not auto:
-            self._auto_prev_index = None
-
-        self.current_preset_index = index
-
-        self.preset_combo.blockSignals(True)
-        self.preset_combo.setCurrentIndex(index)
-        self.preset_combo.blockSignals(False)
-
-        # пресет — осознанный выбор значений: режим «кошачье зрение» снимаем
-        # без отката, иначе он вернёт прежние значения и затрёт пресет
-        self._cancel_cat_vision()
-
-        preset = presets[index]
-
-        # тень — часть пресета: ставим до анимации, чтобы кривая сразу шла
-        # к нужной форме, а не «догоняла» слайдер в конце
-        self.shadow_slider.blockSignals(True)
-        self.shadow_slider.setValue(int(clamp(safe_int(preset.get("shadow", 0), 0), 0, 100)))
-        self.shadow_slider.blockSignals(False)
-
-        # подсветка матрицы из пресета: -1 значит «не трогать» (монитор может
-        # не уметь DDC/CI, а число в пресете всё равно осталось бы)
-        ddc_level = safe_int(preset.get("ddc"), -1)
-        if ddc_level >= 0 and self._ddc_monitor is not None:
-            self.ddc_slider.blockSignals(True)
-            self.ddc_slider.setValue(int(clamp(ddc_level, 0, 100)))
-            self.ddc_slider.blockSignals(False)
-            self._ddc_pending = int(clamp(ddc_level, 0, 100))
-            self._ddc_timer.start()
-
-        self.animate_to(
-            preset.get("brightness", 1.0),
-            preset.get("contrast", 1.0),
-            preset.get("gamma", 1.0),
-            preset.get("temperature", 6500),
-            duration_ms=700,
-            save_at_end=not auto,
-        )
-
-        self.set_status(i18n.t("Пресет: {v0}", v0=preset.get("name", "Unnamed")))
-
-    def next_preset(self):
-        presets = self.config["presets"]
-
-        if not presets:
-            return
-
-        self.current_preset_index += 1
-
-        if self.current_preset_index >= len(presets):
-            self.current_preset_index = 0
-
-        self.apply_preset_by_index(self.current_preset_index)
-
-    def prev_preset(self):
-        presets = self.config["presets"]
-
-        if not presets:
-            return
-
-        self.current_preset_index -= 1
-
-        if self.current_preset_index < 0:
-            self.current_preset_index = len(presets) - 1
-
-        self.apply_preset_by_index(self.current_preset_index)
-
-    def save_as_preset(self):
-        name, ok = QInputDialog.getText(
-            self,
-            i18n.t("Сохранить пресет"),
-            i18n.t("Имя пресета:"),
-        )
-
-        if not ok:
-            return
-
-        name = name.strip()
-
-        if not name:
-            return
-
-        brightness, contrast, gamma, temperature = self.values_from_ui()
-
-        preset = {
-            "name": name,
-            "brightness": round(brightness, 4),
-            "contrast": round(contrast, 4),
-            "gamma": round(gamma, 4),
-            "temperature": int(temperature),
-            "shadow": self.shadow_strength(),
-            # -1 — «подсветку не трогать»: на мониторе без DDC/CI
-            # уровень остался бы выдуманным числом
-            "ddc": (self.ddc_slider.value()
-                    if self._ddc_monitor is not None else -1),
-            "hotkey": "",
-        }
-
-        self.config["presets"].append(preset)
-        self._save_config()
-
-        self.refresh_preset_combo()
-        self.preset_combo.setCurrentIndex(len(self.config["presets"]) - 1)
-
-        self.hotkey_manager.register(self.config)
-        self.set_status(i18n.t("Пресет сохранён: {v0}", v0=name))
-
-    def delete_current_preset(self):
-        index = self.preset_combo.currentIndex()
-
-        if index < 0 or index >= len(self.config["presets"]):
-            return
-
-        if len(self.config["presets"]) <= 1:
-            gd_dialog.notify(
-                self,
-                i18n.t("Невозможно удалить"),
-                i18n.t("Нельзя удалить последний пресет."),
-            )
-            return
-
-        name = self.config["presets"][index].get("name", "Unnamed")
-
-        answer = gd_dialog.confirm(
-            self,
-            i18n.t("Удалить пресет"),
-            i18n.t("Удалить пресет «{v0}»?", v0=name),
-            confirm_text=i18n.t("Удалить"),
-            destructive=True,
-        )
-
-        if not answer:
-            return
-
-        del self.config["presets"][index]
-
-        self.current_preset_index = max(
-            0,
-            min(index, len(self.config["presets"]) - 1),
-        )
-
-        self._save_config()
-
-        self.refresh_preset_combo()
-        self.preset_combo.setCurrentIndex(self.current_preset_index)
-
-        self.hotkey_manager.register(self.config)
-        self.set_status(i18n.t("Пресет удалён: {v0}", v0=name))
 
     def set_current_preset_hotkey(self):
         index = self.preset_combo.currentIndex()
@@ -4871,7 +4262,7 @@ class MainWindow(QMainWindow):
             self.config["settings"]["perf_profiles"] = dialog.result_perf()
             self.config["settings"]["perf_sound"] = dialog.result_sound()
             self._save_config()
-            self.hotkey_manager.register(self.config)
+            self.reload_hotkeys()
             self.set_status(i18n.t("Глобальные клавиши обновлены"))
 
     def open_support_link(self):
@@ -4879,698 +4270,6 @@ class MainWindow(QMainWindow):
 
     def open_second_link(self):
         QDesktopServices.openUrl(QUrl(SECOND_URL))
-
-    def reset_all(self):
-        self.cat_active = False
-        self.cat_button.setChecked(False)
-        self.cat_previous_values = None
-
-        # тени тоже возвращаем: «сброс» обязан означать ровную кривую
-        self.shadow_slider.blockSignals(True)
-        self.shadow_slider.setValue(0)
-        self.shadow_slider.blockSignals(False)
-
-        self.animate_to(
-            1.0,
-            1.0,
-            1.0,
-            6500,
-            duration_ms=450,
-            save_at_end=True,
-        )
-
-        self.set_status(i18n.t("Сброс"))
-
-    def _cancel_cat_vision(self, announce: bool = False) -> None:
-        """Снять «кошачье зрение» без отката значений (ручная правка/пресет).
-
-        Возврат к прежним значениям был бы сюрпризом: пользователь уже выбрал
-        новые — слайдером или пресетом. Вызывающий сам решает, писать ли статус.
-        """
-        if not self.cat_active:
-            return
-
-        self.cat_active = False
-        self.cat_button.setChecked(False)
-        self.cat_previous_values = None
-
-        if announce:
-            self.set_status(i18n.t("Кошачье зрение снято: значения изменены вручную."))
-
-    def toggle_cat_vision(self):
-        if self.cat_active:
-            self.stop_cat_vision()
-            return
-
-        self.cat_active = True
-        self.cat_button.setChecked(True)
-        self.cat_previous_values = self.values_from_ui()
-
-        brightness, contrast, gamma, temperature = self.values_from_ui()
-
-
-        cat_gamma = 2.2
-
-        self.animate_to(
-            brightness,
-            contrast,
-            cat_gamma,
-            temperature,
-            duration_ms=350,
-            save_at_end=False,
-    )
-
-
-    def stop_cat_vision(self):
-        if not self.cat_active:
-            return
-
-        self.cat_active = False
-        self.cat_button.setChecked(False)
-
-        if self.cat_previous_values:
-            brightness, contrast, gamma, temperature = self.cat_previous_values
-
-            self.animate_to(
-                brightness,
-                contrast,
-                gamma,
-                temperature,
-                duration_ms=450,
-                save_at_end=False,
-            )
-
-        self.cat_previous_values = None
-        self.set_status(i18n.t("Кошачье зрение: выключено"))
-
-
-    def animate_to(
-        self,
-        brightness: float,
-        contrast: float,
-        gamma: float,
-        temperature: int,
-        duration_ms: int = 700,
-        save_at_end: bool = True,
-    ):
-        start_brightness, start_contrast, start_gamma, start_temperature = self.values_from_ui()
-
-        self.animation_data = {
-            "start_time": time.perf_counter(),
-            "duration": max(100, duration_ms) / 1000.0,
-            "start": (
-                start_brightness,
-                start_contrast,
-                start_gamma,
-                start_temperature,
-            ),
-            "end": (
-                clamp(brightness, 0.5, 2.0),
-                clamp(contrast, 0.3, 2.0),
-                clamp(gamma, 0.5, 2.5),
-                int(clamp(temperature, 3000, 10000)),
-            ),
-            "save_at_end": save_at_end,
-        }
-
-        self.gamma_animation_timer.start(16)
-
-    def animation_step(self):
-        if not self.animation_data:
-            self.gamma_animation_timer.stop()
-            return
-
-        elapsed = time.perf_counter() - self.animation_data["start_time"]
-        duration = self.animation_data["duration"]
-
-        progress = clamp(elapsed / duration, 0.0, 1.0)
-
-        # Smoothstep easing
-        eased = progress * progress * (3 - 2 * progress)
-
-        start_b, start_c, start_g, start_t = self.animation_data["start"]
-        end_b, end_c, end_g, end_t = self.animation_data["end"]
-
-        brightness = start_b + (end_b - start_b) * eased
-        contrast = start_c + (end_c - start_c) * eased
-        gamma = start_g + (end_g - start_g) * eased
-        temperature = int(start_t + (end_t - start_t) * eased)
-
-        self.set_ui_values(
-            brightness,
-            contrast,
-            gamma,
-            temperature,
-            apply_now=True,
-            save=False,
-        )
-
-        if progress >= 1.0:
-            self.gamma_animation_timer.stop()
-
-            save_at_end = bool(self.animation_data.get("save_at_end", True))
-
-            self.set_ui_values(
-                end_b,
-                end_c,
-                end_g,
-                int(end_t),
-                apply_now=True,
-                save=save_at_end,
-            )
-
-            self.animation_data = None
-
-
-    def gamma_watch_tick(self):
-        """Сторож гаммы: сверяет фактическую рампу с последней применённой.
-
-        Сверка идёт с ``_gamma_applied_values`` (что приложение поставило на
-        экран), а не с конфигом: «кошачье зрение» меняет гамму, не сохраняясь в
-        настройки, — сторож обязан защищать и его. Работает, только когда гамма
-        не дефолтная (её есть смысл защищать), последнее применение удалось, не
-        идёт анимация и рампу вообще можно прочитать. Сброс системой возвращаем
-        и говорим об этом в статусе.
-        """
-        if (self.gamma_animation_timer.isActive() or not self._gamma_applied_ok
-                or getattr(self, "_gamma_busy", False) or getattr(self, "_gamma_pending", None)):
-            return
-        applied = self._gamma_applied_values
-        if applied is None:
-            return
-        b, c, g, t, shadow = applied
-        if (abs(b - 1.0) < 0.001 and abs(c - 1.0) < 0.001
-                and abs(g - 1.0) < 0.001 and int(t) == 6500 and shadow <= 0):
-            return
-        self._gamma_busy = True
-        controller = self.gamma_controller
-
-        def work():
-            actual = controller.read_current()
-            if actual is None:
-                return {"ok": True, "restored": False}
-            target = controller.build_ramp(b, c, g, t, shadow / 400.0)
-            if controller.ramp_max_diff(actual, target) <= GAMMA_WATCH_TOLERANCE:
-                return {"ok": True, "restored": False}
-            ok = bool(controller.apply(b, c, g, t, shadow / 400.0))
-            return {"ok": ok, "restored": ok}
-
-        gd_bg.submit(work, self._gamma_watched, parent=self)
-
-    def _gamma_watched(self, result):
-        self._gamma_busy = False
-        if result.get("restored"):
-            self.set_status(i18n.t("Гамма восстановлена после сброса системой."))
-        self._gamma_applied_ok = bool(result.get("ok"))
-        self._submit_gamma()
-
-    # -- смена активного окна ------------------------------------------------
-    def _start_foreground_watch(self):
-        """Подписка на смену активного окна: гамму возвращаем сразу, без тика.
-
-        Хук ставится из GUI-потока — WinAPI доставляет события в его очередь.
-        Ошибка подписки не повод падать: таймер-сторож продолжает работать.
-        """
-        if self._fg_watcher is not None:
-            return
-        watcher = gd_winwatch.ForegroundWatcher(self._on_foreground_changed)
-        self._fg_watcher = watcher if watcher.start() else None
-
-    # -- автопрофили: список на экране ---------------------------------------
-    def refresh_auto_list(self):
-        if not hasattr(self, "auto_list"):
-            return
-        self.auto_list.clear()
-        presets = self.config.get("presets") or []
-        for rule in self._auto_profiles():
-            index = safe_int(rule.get("preset"), -1)
-            name = presets[index].get("name", "Unnamed") if 0 <= index < len(presets) else "—"
-            hertz = safe_int(rule.get("hz"), 0)
-            suffix = f", {hertz} Гц" if hertz else ""
-            self.auto_list.addItem(f"{rule.get('exe', '?')} → {name}{suffix}")
-
-    def _running_exe_choices(self) -> list[str]:
-        """Запущенные процессы для подсказки: имя игры проще выбрать, чем вспомнить."""
-        names: set[str] = set()
-        try:
-            import psutil
-
-            for proc in psutil.process_iter(["name"]):
-                name = (proc.info.get("name") or "").strip()
-                if not name or name.lower() in {"system", "registry", "memcompression",
-                                                "system idle process"}:
-                    continue
-                if name.lower().startswith("gammadrilon"):
-                    continue
-                names.add(name)
-        except Exception:  # noqa: BLE001 — подсказка не обязана работать
-            pass
-        return sorted(names, key=str.lower)
-
-    def add_auto_profile(self):
-        presets = self.config.get("presets") or []
-        if not presets:
-            self.set_status(i18n.t("сначала сохраните пресет"), ok=False)
-            return
-
-        exe, ok = QInputDialog.getItem(
-            self, i18n.t("Автопрофиль по игре"), i18n.t("Процесс игры:"),
-            self._running_exe_choices(), 0, True)
-
-        if not ok:
-            return
-
-        exe = (exe or "").strip().rsplit("\\", 1)[-1]
-        if not exe:
-            return
-        if "." not in exe:
-            exe += ".exe"
-
-        labels = [preset.get("name", f"#{i + 1}") for i, preset in enumerate(presets)]
-        label, ok = QInputDialog.getItem(
-            self, i18n.t("Автопрофиль по игре"), i18n.t("Пресет:"), labels, 0, False)
-
-        if not ok:
-            return
-
-        index = labels.index(label)
-
-        rates = ["не менять"] + [f"{value} Гц" for value in gd_hz.supported_rates()]
-        hz_label, ok = QInputDialog.getItem(
-            self, i18n.t("Автопрофиль по игре"), i18n.t("Частота в игре:"),
-            rates, 0, False)
-
-        if not ok:
-            return
-
-        hertz = 0 if hz_label == "не менять" else int(hz_label.split()[0])
-
-        rules = self._auto_profiles()
-        for rule in rules:
-            if str(rule.get("exe", "")).lower() == exe.lower():
-                rule["preset"] = index
-                rule["hz"] = hertz
-                break
-        else:
-            rules.append({"exe": exe.lower(), "preset": index, "hz": hertz})
-
-        self.config.setdefault("settings", {})["auto_profiles"] = rules
-        self._save_config()
-        self.refresh_auto_list()
-        self.set_status(i18n.t("автопрофиль: {v0} → {v1}", v0=exe, v1=label))
-
-    def remove_auto_profile(self):
-        row = self.auto_list.currentRow()
-        rules = self._auto_profiles()
-        if row < 0 or row >= len(rules):
-            return
-        removed = rules.pop(row)
-        self.config.setdefault("settings", {})["auto_profiles"] = rules
-        self._save_config()
-        self.refresh_auto_list()
-        self.set_status(i18n.t("автопрофиль убран: {v0}", v0=removed.get("exe", "")))
-
-    def set_auto_profiles_on(self, on: bool):
-        self.config.setdefault("settings", {})["auto_profiles_on"] = bool(on)
-        self._save_config()
-
-    # -- частота обновления ---------------------------------------------------
-    def _start_hz_probe(self):
-        if getattr(self, "_hz_loading", False):
-            return
-        self._hz_loading = True
-        gd_bg.submit(self._hz_probe, self._hz_probe_done, parent=self)
-
-    def _hz_probe(self):
-        return (gd_hz.current_mode_summary(), gd_hz.refresh_rate(),
-                gd_hz.supported_rates())
-
-    def _hz_probe_done(self, result):
-        self._hz_loading = False
-        if isinstance(result, Exception) or not result:
-            self.bind_text(self.hz_note, "частоту прочитать не удалось")
-            return
-        summary, rate, rates = result
-        self.hz_hint.setText(summary)
-        self.hz_combo.clear()
-        for value in rates:
-            self.hz_combo.addItem(f"{value} Гц", value)
-        if rate in rates:
-            self.hz_combo.setCurrentIndex(rates.index(rate))
-        self._hz_current = rate
-
-    def apply_refresh_rate(self):
-        value = self.hz_combo.currentData()
-        if value is None or self._hz_busy or self.is_quitting:
-            return
-        self._start_hz_operation()
-        gd_bg.submit(lambda: gd_hz.set_refresh(None, int(value)), self._hz_applied,
-                     parent=self)
-
-    def _hz_applied(self, result):
-        self._finish_hz_operation()
-        if isinstance(result, Exception):
-            self.set_status(i18n.t("частота: {v0}", v0=result), ok=False)
-            return
-        ok, message = result
-        if not ok:
-            self.set_status(i18n.t("частота: {v0}", v0=message), ok=False)
-            return
-        self._hz_current = self.hz_combo.currentData()
-        self.hz_hint.setText(gd_hz.current_mode_summary())
-        self.set_status(i18n.t("частота: {v0}", v0=message))
-
-    # -- откат временных изменений -------------------------------------------
-    def _restore_before_shutdown(self):
-        """Вернуть частоту автопрофиля при выходе или завершении сеанса."""
-        data = gd_rollback.load()
-        if data and data.get("pid") != os.getpid() and gd_rollback.owner_alive(data):
-            return True, ""
-        if not gd_rollback.saved_hz(data) and self._auto_prev_hz is not None:
-            return gd_hz.set_refresh(None, self._auto_prev_hz)
-        return self._restore_saved_hz(data)
-
-    @staticmethod
-    def _restore_saved_hz(data):
-        hertz = gd_rollback.saved_hz(data)
-        if not hertz:
-            return True, ""
-        ok, message = gd_hz.set_refresh(None, hertz)
-        if ok and not gd_rollback.discard_hz(data):
-            return False, i18n.t("не удалось убрать файл состояния {v0}",
-                                 v0=gd_rollback.state_path())
-        return ok, message
-
-    def _rollback_after_crash(self):
-        """Прошлый запуск не успел вернуть изменения — доделываем сейчас."""
-        data = gd_rollback.orphaned()
-        if not gd_rollback.saved_hz(data):
-            return
-        self._start_hz_operation()
-        gd_bg.submit(lambda: self._restore_saved_hz(data), self._rollback_done,
-                     parent=self)
-
-    def _rollback_done(self, result):
-        self._finish_hz_operation()
-        if isinstance(result, Exception):
-            result = False, result
-        ok, message = result
-        if ok:
-            self.set_status(i18n.t("после сбоя возвращена частота: {v0}", v0=message))
-        else:
-            self.set_status(i18n.t("частота: {v0}", v0=message), ok=False)
-
-    def _stop_foreground_watch(self):
-        if self._fg_watcher is not None:
-            self._fg_watcher.stop()
-            self._fg_watcher = None
-
-    def _on_foreground_changed(self, _hwnd: int, pid: int):
-        """Пришла смена окна: одна проверка на пачку событий Alt+Tab."""
-        self._fg_pid = int(pid or 0)
-        if self._gamma_event_pending:
-            return
-        self._gamma_event_pending = True
-        QTimer.singleShot(GAMMA_EVENT_DELAY_MS, self._gamma_event_check)
-
-    def _gamma_event_check(self):
-        self._gamma_event_pending = False
-        self.gamma_watch_tick()
-        self._auto_profile_tick()
-
-    # -- автопрофили по игре -------------------------------------------------
-    def _auto_profiles(self) -> list:
-        value = self.config.get("settings", {}).get("auto_profiles")
-        return value if isinstance(value, list) else []
-
-    def _auto_profile_tick(self):
-        """Пресет по имени процесса в фокусе; на выходе — прежний.
-
-        Работает только когда правило реально есть: иначе хук фокуса ничего
-        не делает и не мешает сторожу гаммы.
-        """
-        if self.is_quitting or getattr(self, "_reset_running", False):
-            return
-        if self._hz_busy:
-            self._auto_hz_pending = True
-            return
-        enabled = self.config.get("settings", {}).get("auto_profiles_on", True)
-        rules = self._auto_profiles() if enabled else []
-        if not rules and self._auto_prev_hz is None and self._auto_prev_index is None:
-            return
-
-        pid = getattr(self, "_fg_pid", 0)
-        exe = gd_winwatch.process_path(pid).rsplit("\\", 1)[-1].lower() if pid else ""
-        presets = self.config.get("presets") or []
-        match = next((rule for rule in rules
-                      if exe and str(rule.get("exe", "")).lower() == exe), None)
-
-        if match is not None:
-            index = safe_int(match.get("preset"), -1)
-            if 0 <= index < len(presets) and index != self.current_preset_index:
-                if self._auto_prev_index is None:
-                    self._auto_prev_index = self.current_preset_index
-                self.apply_preset_by_index(index, auto=True)
-
-            hertz = safe_int(match.get("hz"), 0)
-            now_hz = gd_hz.refresh_rate() if hertz > 0 else None
-            if hertz > 0 and now_hz and hertz != now_hz:
-                if self._auto_prev_hz is None:
-                    # Незавершённое восстановление предыдущего запуска имеет приоритет.
-                    if gd_rollback.saved_hz(gd_rollback.load()):
-                        return
-                    if not gd_rollback.merge("hz", {"hz": now_hz}):
-                        return
-                    self._auto_prev_hz = now_hz
-                self._start_hz_operation()
-                gd_bg.submit(lambda: gd_hz.set_refresh(None, hertz),
-                             self._auto_hz_applied, parent=self)
-            return
-
-        if self._auto_prev_hz is not None:
-            self._start_hz_operation()
-            gd_bg.submit(self._restore_before_shutdown, self._auto_hz_restored,
-                         parent=self)
-        if self._auto_prev_index is not None:
-            previous = self._auto_prev_index
-            self._auto_prev_index = None
-            if 0 <= previous < len(presets):
-                self.apply_preset_by_index(previous, auto=True)
-
-    def _auto_hz_applied(self, result):
-        ok, message = (False, result) if isinstance(result, Exception) else result
-        if not ok and not self.is_quitting:
-            self.set_status(i18n.t("частота: {v0}", v0=message), ok=False)
-        self._finish_hz_operation()
-
-    def _auto_hz_restored(self, result):
-        ok, message = (False, result) if isinstance(result, Exception) else result
-        if ok:
-            self._auto_prev_hz = None
-        elif not self.is_quitting:
-            self.set_status(i18n.t("частота: {v0}", v0=message), ok=False)
-        self._finish_hz_operation()
-
-    def _start_hz_operation(self):
-        self._hz_busy = True
-        self.hz_apply_button.setEnabled(False)
-
-    def _finish_hz_operation(self):
-        self._hz_busy = False
-        self.hz_apply_button.setEnabled(True)
-        if self._auto_hz_pending:
-            self._auto_hz_pending = False
-            self._auto_profile_tick()
-
-    # -- подсветка монитора (DDC/CI) -----------------------------------------
-    def _refresh_ddc(self):
-        if getattr(self, "is_quitting", False):
-            return
-        if self._ddc_loading or getattr(self, "_ddc_busy", False):
-            QTimer.singleShot(100, self._refresh_ddc)
-            return
-        old = self._ddc
-        self._ddc = None
-        self._ddc_monitor = None
-        self.ddc_slider.setEnabled(False)
-        self._ddc_loading = True
-
-        def work():
-            if old is not None:
-                old.close()
-            return self._ddc_probe()
-
-        gd_bg.submit(work, self._ddc_probe_done, parent=self)
-
-    def _start_ddc_probe(self):
-        """Поиск монитора в фоне: первый вызов dxva2 занимает секунды."""
-        if self._ddc_loading or self._ddc_monitor is not None:
-            return
-        self._ddc_loading = True
-        gd_bg.submit(self._ddc_probe, self._ddc_probe_done, parent=self)
-
-    def _ddc_probe(self):
-        ddc = gd_ddc.Ddc()
-        if not ddc.load():
-            return ddc, None, None
-        monitor = ddc.main()
-        level = monitor.brightness() if monitor is not None else None
-        return ddc, monitor, level
-
-    def _ddc_probe_done(self, result):
-        self._ddc_loading = False
-        if not isinstance(result, tuple) or len(result) != 3:
-            self._ddc_failed(str(result or ""))
-            return
-        ddc, monitor, level = result
-        self._ddc = ddc
-        if monitor is None:
-            self._ddc_failed(ddc.problem)
-            return
-        self._fill_ddc_pick(ddc)
-        # сохранённый монитор главнее «первого найденного»: иначе в списке стоит
-        # второй экран, а ползунок правит первый
-        picked = self._picked_ddc_monitor(ddc)
-        if picked is None:
-            self._ddc_failed(ddc.problem)
-            return
-        if picked is not monitor or level is None:
-            self._activate_ddc_monitor(picked)
-            return
-        self._ddc_monitor = monitor
-        self._ddc_last_ok = int(level)
-        self._ddc_pending = int(level)
-        self.ddc_slider.blockSignals(True)
-        self.ddc_slider.setValue(int(level))
-        self.ddc_slider.blockSignals(False)
-        self.set_value_text(self.ddc_value, int(level), "%")
-        self.ddc_slider.setEnabled(True)
-        if monitor.description:
-            self.bind_text(self.ddc_hint, monitor.description)
-        else:
-            self.bind_text(self.ddc_hint, "яркость самой матрицы по DDC/CI")
-
-    def _activate_ddc_monitor(self, monitor) -> None:
-        """Выбрать монитор и прочитать его яркость в фоне (единый путь)."""
-        self._ddc_monitor = monitor
-        self._ddc_pending = None
-        self.ddc_slider.setEnabled(False)
-        self.bind_text(self.ddc_hint, i18n.t("читаем яркость…"))
-        gd_bg.submit(lambda: (monitor, monitor.brightness()),
-                     self._ddc_level_read, parent=self)
-
-    def _fill_ddc_pick(self, ddc) -> None:
-        """Заполнить выбор монитора: только те, что реально умеют яркость.
-
-        Один монитор — список прячем: выбирать нечего.
-        """
-        usable = usable_monitors(ddc)
-        # сигналы молчат на всю пересборку, включая восстановление сохранённого
-        # индекса: иначе setCurrentIndex звал бы обработчик выбора пользователя
-        # и запускал второе чтение яркости
-        self.ddc_pick.blockSignals(True)
-        try:
-            self.ddc_pick.clear()
-            for monitor in usable:
-                self.ddc_pick.addItem(
-                    monitor.description or i18n.t("Монитор {v0}", v0=len(usable)))
-            if len(usable) > 1:
-                saved = int((self.config.get("settings") or {}).get("ddc_monitor") or 0)
-                index = saved if 0 <= saved < len(usable) else 0
-                self.ddc_pick.setCurrentIndex(index)
-                self.ddc_pick.setVisible(True)
-            else:
-                self.ddc_pick.setVisible(False)
-        finally:
-            self.ddc_pick.blockSignals(False)
-
-    def _picked_ddc_monitor(self, ddc):
-        """Монитор, выбранный в списке (или единственный доступный)."""
-        usable = usable_monitors(ddc)
-        if not usable:
-            return None
-        index = int(self.ddc_pick.currentIndex())
-        if len(usable) > 1 and 0 <= index < len(usable):
-            return usable[index]
-        return usable[0]
-
-    def on_ddc_monitor_picked(self, index: int) -> None:
-        """Переключились на другой монитор: читаем его яркость, не гадаем."""
-        monitors = usable_monitors(self._ddc)
-        if not (0 <= int(index) < len(monitors)):
-            return
-        self.config.setdefault("settings", {})["ddc_monitor"] = int(index)
-        self._save_config()
-        self._activate_ddc_monitor(monitors[int(index)])
-
-    def _ddc_level_read(self, result) -> None:
-        if not isinstance(result, tuple) or len(result) != 2:
-            self._ddc_failed(str(result or ""))
-            return
-        monitor, level = result
-        if monitor is not self._ddc_monitor:
-            return
-        if level is None:
-            self._ddc_failed("")
-            return
-        self._ddc_last_ok = int(level)
-        self._ddc_pending = int(level)
-        self.ddc_slider.blockSignals(True)
-        self.ddc_slider.setValue(int(level))
-        self.ddc_slider.blockSignals(False)
-        self.set_value_text(self.ddc_value, int(level), "%")
-        self.ddc_slider.setEnabled(True)
-        monitor = self._ddc_monitor
-        self.bind_text(self.ddc_hint,
-                       monitor.description if monitor and monitor.description
-                       else "яркость самой матрицы по DDC/CI")
-
-    def _ddc_failed(self, reason: str):
-        self.ddc_slider.setEnabled(False)
-        self.bind_text(self.ddc_hint, "монитор не поддерживает DDC/CI")
-        if reason:
-            self.ddc_hint.setToolTip(reason)
-
-    def on_ddc_changed(self, value: int):
-        self.set_value_text(self.ddc_value, int(value), "%")
-        if self._ddc_monitor is None:
-            return
-        self._ddc_pending = int(value)
-        self._ddc_timer.start()
-
-    def _ddc_apply(self):
-        monitor = self._ddc_monitor
-        if (getattr(self, "_ddc_busy", False) or monitor is None
-                or self._ddc_pending is None
-                or self._ddc_pending == self._ddc_last_ok):
-            return
-        value = self._ddc_pending
-        self._ddc_busy = True
-        gd_bg.submit(lambda: (monitor, value, monitor.set_brightness(value)), self._ddc_applied, parent=self)
-
-    def _ddc_applied(self, result):
-        self._ddc_busy = False
-        if not isinstance(result, tuple) or len(result) != 3:
-            self.set_status(i18n.t("монитор не принял яркость"), ok=False)
-            return
-        monitor, value, ok = result
-        if monitor is not self._ddc_monitor:
-            self._ddc_apply()
-            return
-        if not ok:
-            # монитор не принял — возвращаем ползунок к тому, что реально стоит
-            self.ddc_slider.blockSignals(True)
-            self.ddc_slider.setValue(self._ddc_last_ok)
-            self.ddc_slider.blockSignals(False)
-            self.set_value_text(self.ddc_value, self._ddc_last_ok, "%")
-            self.set_status(i18n.t("монитор не принял яркость"), ok=False)
-            # Следующее, отличающееся значение всё ещё нужно записать.
-            if self._ddc_pending != value:
-                self._ddc_apply()
-            return
-        self._ddc_last_ok = value
-        self._ddc_apply()
-
 
     def set_status(self, text: str, ok: bool = True):
         """Строка статуса в шапке окна. `ok=False` — честный отказ: цветом тревоги.
@@ -5713,6 +4412,9 @@ class MainWindow(QMainWindow):
         if not isinstance(imported, dict) or not imported:
             return False, i18n.t("в файле нет настроек")
 
+        error = gd_presets.import_error(imported)
+        if error:
+            return False, error
         skipped: list[str] = []
         # Опорная структура: умолчания + рантайм-настройки, а поверх — то, что
         # уже стоит в конфиге: импорт не должен сбрасывать ключи, которых в
@@ -5751,10 +4453,17 @@ class MainWindow(QMainWindow):
         candidate["settings"] = target
         if presets is not None:
             candidate["presets"] = presets
+            import gd_rules
+            if not gd_rules.bind_presets(self.config.get("presets", [])):
+                return False, i18n.t("Не удалось обновить привязки правил.")
+        gd_presets.prepare(candidate)
         if not save_config(candidate):
             return False, i18n.t("не удалось записать файл настроек")
         self.config.clear()
         self.config.update(candidate)      # тот же dict: на него смотрят другие модули
+        if hasattr(self, "preset_combo"):
+            self.refresh_preset_combo()
+            self.reload_hotkeys()
 
         note = i18n.t("Перенесено: настройки и пресеты гаммы ({v0}).",
                       v0=len(candidate.get("presets") or []))
@@ -5797,6 +4506,9 @@ class MainWindow(QMainWindow):
             return False, i18n.t("не удалось записать файл настроек")
         self.config.clear()
         self.config.update(fresh)      # тот же dict: на него смотрят другие модули
+        if hasattr(self, "preset_combo"):
+            self.refresh_preset_combo()
+            self.reload_hotkeys()
 
         note = i18n.t("Настройки сброшены к заводским. Перезапустите Gammadrilon, "
                       "чтобы применить всё без остатка.")
@@ -5823,6 +4535,8 @@ class MainWindow(QMainWindow):
                 dropped += 1
                 continue
             preset: dict = {"name": str(item["name"]).strip()[:40]}
+            if gd_presets.valid_id(item.get("id")):
+                preset["id"] = item["id"]
             for key in ("brightness", "contrast", "gamma"):
                 preset[key] = clamp(safe_float(item.get(key), 1.0), 0.2, 3.0)
             preset["temperature"] = int(clamp(safe_float(item.get("temperature"), 6500), 3000, 10000))
@@ -6106,6 +4820,9 @@ class MainWindow(QMainWindow):
     def quit_app(self):
         if self.is_quitting:
             return
+        session = getattr(self, "changes", None)
+        if session is not None and session.defer_exit():
+            return
         self.is_quitting = True
         self.setEnabled(False)
         self._remember_window_size()
@@ -6132,6 +4849,8 @@ class MainWindow(QMainWindow):
         gpu = getattr(self, "_gpu_page", None)
         if gpu is not None and not gpu.keep_on_exit():
             gpu._remember_plan(None)
+        if getattr(self, "changes", None) is not None:
+            self._exit_devices = self.changes.ports(background=True)
         self._exit_worker = gd_bg.submit(
             self._cleanup_for_exit, self._exit_finished, parent=self, during_shutdown=True)
 
@@ -6142,6 +4861,11 @@ class MainWindow(QMainWindow):
 
         errors = []
         gd_metrics.stop(timeout=None)
+        if getattr(self, "changes", None) is not None:
+            try:
+                errors.extend(self.changes.restore_on_exit(self._exit_devices))
+            except Exception as exc:  # noqa: BLE001 — довести остановку компаньонов до конца
+                errors.append(str(exc))
         utils = getattr(self, "_utils_page", None)
         boost = getattr(utils, "_boost", None)
         if boost is not None:
@@ -6188,9 +4912,20 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             errors.append(str(exc))
         try:
+            saved = getattr(self, "_auto_display", None)
+            if saved is not None and saved.monitor is self._ddc_monitor and saved.level is not None:
+                if not saved.monitor.set_brightness(saved.level):
+                    errors.append(i18n.t("монитор не принял яркость"))
+        except Exception as exc:
+            errors.append(str(exc))
+        try:
             if self._ddc is not None:
                 self._ddc.close()
-            self.gamma_controller.reset()
+        except Exception as exc:
+            errors.append(str(exc))
+        try:
+            if not self.gamma_controller.restore_on_exit():
+                errors.append(i18n.t("Не удалось подтвердить возврат исходной таблицы цвета."))
         except Exception as exc:
             errors.append(str(exc))
         if errors:

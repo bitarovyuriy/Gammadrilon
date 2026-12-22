@@ -53,6 +53,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import gd_bg  # noqa: E402
+import gd_devices  # noqa: E402
 import gd_gpu  # noqa: E402
 import gd_paths  # noqa: E402
 import gd_state  # noqa: E402
@@ -117,6 +118,41 @@ def _read_keep_flag_file() -> bool:
 
 def _write_keep_flag_file(on: bool) -> bool:
     return _write_setting_file("gpu_keep_on_exit", bool(on))
+
+
+def mutation_busy(page):
+    return (getattr(page, "_resetting", False) or getattr(page, "_change_locked", False)
+            or getattr(page, "_mutating", False) or bool(getattr(page, "_want_profile", None))
+            or gd_bg.is_running(getattr(page, "_apply_worker", None))
+            or gd_bg.is_running(getattr(page, "_restore_worker", None)))
+
+
+def _take_request(page):
+    request = getattr(page, "_profile_request", None)
+    page._profile_request = None
+    return request or (None, False)
+
+
+def _reject_probe(page):
+    callback, _ = _take_request(page)
+    if callback is not None:
+        callback({"ok": False, "error": i18n.t("Операция не начата: занято или нет данных.")})
+
+
+def _submit_change(page, payload, update):
+    callback, background = _take_request(page)
+    page._mutating = True
+
+    def done(response):
+        page._mutating = False
+        gd_devices.finish(response, update, callback)
+
+    worker = gd_bg.submit(lambda: gd_devices.perform("gpu", page.client, payload, background=background),
+                          done, parent=page)
+    if worker is None:
+        page._mutating = False
+        page._profile_request = callback, background
+    return worker
 
 
 class GpuWidget(QWidget):
@@ -310,7 +346,7 @@ class GpuWidget(QWidget):
         self.profile_group = QButtonGroup(self)
         self.profile_btns = {}
         for pid in PROFILE_ORDER:
-            b = QPushButton(gd_gpu.GPU_PROFILES[pid]["label"])
+            b = QPushButton(i18n.t(gd_gpu.GPU_PROFILES[pid]["label"]))
             b.setObjectName("Segment")
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, p=pid: self._ui_profile(p))
@@ -339,13 +375,12 @@ class GpuWidget(QWidget):
                          (self.lbl_pl, i18n.t("лимит")), (self.lbl_util, i18n.t("загрузка"))):
             col = QVBoxLayout()
             col.setSpacing(th.SPACE_XS)
-            lbl.setObjectName("Value")
+            lbl.setObjectName("SensorValue")
             c = QLabel(cap)
             c.setObjectName("Hint")
             col.addWidget(lbl)
             col.addWidget(c)
-            metrics.addLayout(col)
-        metrics.addStretch(1)
+            metrics.addLayout(col, 1)
         lay2.addLayout(metrics)
         self.lbl_mem = QLabel("—")
         self.lbl_mem.setObjectName("Hint")
@@ -569,7 +604,7 @@ class GpuWidget(QWidget):
     def _on_profile(self, name):
         import gd_metrics
 
-        if getattr(self, "_resetting", False):
+        if mutation_busy(self) or name not in gd_gpu.GPU_PROFILES:
             return False
         st = self._state or gd_metrics.gpu()
         if not st:
@@ -582,6 +617,9 @@ class GpuWidget(QWidget):
             self._want_profile = name
             self._probe_worker = gd_bg.submit(gd_gpu.read_state,
                                               self._profile_from_state, parent=self)
+            if self._probe_worker is None:
+                self._want_profile = None
+                return False
             self.profile_desc.setText(i18n.t("Читаю состояние видеокарты…"))
             return True
         return self._apply_profile_state(st, name)
@@ -591,11 +629,13 @@ class GpuWidget(QWidget):
         name, self._want_profile = self._want_profile, None
         if not name:
             return
-        if not st:
+        if not isinstance(st, dict) or not st:
             self._set_status(i18n.t("Видеокарта не ответила: профиль не применён."), ok=False)
             self.profile_result.emit(name, False)
+            _reject_probe(self)
             return
-        self._apply_profile_state(st, name)
+        if not self._apply_profile_state(st, name):
+            _reject_probe(self)
 
     def _apply_profile_state(self, st, name) -> bool:
         # границы — отдельная возможность драйвера: без обеих профиль не считаем
@@ -609,7 +649,7 @@ class GpuWidget(QWidget):
             return False
         self.sl_pl.setValue(int(pl))
         self.profile_desc.setText(
-            i18n.t("Профиль «{v0}» → лимит {v1} Вт. Применяю…", v0=gd_gpu.GPU_PROFILES[name]['label'], v1=pl)
+            i18n.t("Профиль «{v0}» → лимит {v1} Вт. Применяю…", v0=i18n.t(gd_gpu.GPU_PROFILES[name]['label']), v1=pl)
         )
         started = self._apply({"pl": pl}, profile_name=name)
         if started is False:
@@ -617,11 +657,15 @@ class GpuWidget(QWidget):
         return started
 
     def _on_apply(self):
+        if mutation_busy(self):
+            return
         self._source = "UI"
         self._apply({"pl": self.sl_pl.value()})
 
     def _ui_profile(self, name: str):
         """Клик по профилю в вкладке: источник — UI, а не трей/агент."""
+        if mutation_busy(self):
+            return
         self._source = "UI"
         self._on_profile(name)
 
@@ -643,20 +687,16 @@ class GpuWidget(QWidget):
         return base
 
     def _apply(self, payload: dict, profile_name=None, autostart: bool = False):
-        """Применить лимит. `autostart` — возврат плана при запуске: меняет только
-        подписи и причину в журнале (нажатия пользователя не было), поведение то же."""
-        # запуск хелпера (UAC) и запись nvidia-smi долгие — не морозим GUI
-        if getattr(self, "_resetting", False) or gd_bg.is_running(self._apply_worker):
-            return False        # уже применяется: второй клик не должен врать
+        if mutation_busy(self):
+            return False
         self.btn_apply.setEnabled(False)
         self.profile_desc.setText(i18n.t("Применяю…"))
-
-        keep = self._keep_on_exit      # настройка на момент применения
-        self._apply_worker = gd_bg.submit(
-            lambda: self.client.call({"v": 1, "cmd": "apply", "keep_on_exit": keep, **payload}, timeout=None),
-            lambda resp: self._apply_done(resp, payload, profile_name, autostart=autostart),
-            parent=self,
-        )
+        request = {"v": 1, "cmd": "apply", "keep_on_exit": self._keep_on_exit, **payload}
+        self._apply_worker = _submit_change(
+            self, request, lambda resp: self._apply_done(resp, payload, profile_name, autostart=autostart))
+        if self._apply_worker is None:
+            self.btn_apply.setEnabled(True)
+            return False
         return True
 
     def _apply_done(self, resp, payload: dict, profile_name, autostart: bool = False):
@@ -677,7 +717,8 @@ class GpuWidget(QWidget):
             return
         self._pl_dirty = False       # цель пользователя теперь на карте
         self._active_profile = profile_name
-        self._pre_apply_pl = (self._state or {}).get("pl")
+        self._pre_apply_pl = (resp.get("before") or {}).get("pl")
+        self._state = resp.get("after") or self._state
         # Лимит применён и держится: подтверждать нечего, а план старта — это и
         # есть применённое значение (раньше он ждал «Оставить», и место на карте
         # занимало значение, которого через 12 с не становилось).
@@ -699,30 +740,29 @@ class GpuWidget(QWidget):
                              ok=True, color=th.ACCENT)
             why = i18n.t("лимит мощности GPU")
         self._journal("gpu_pl", i18n.t("{v0} Вт", v0=payload['pl']),
-                      before=self._pre_apply_pl, after=payload["pl"], why=why)
+                      before=self._pre_apply_pl, after=payload["pl"], why=why, verified=resp)
         self._tick_later()
 
-    def _restore_async(self, on_done) -> None:
-        """Откат лимита в фоне (кнопка «Вернуть как было», откат при выходе)."""
-        if gd_bg.is_running(self._restore_worker):
-            return
-
-        self._restore_worker = gd_bg.submit(
-            lambda: self.client.call({"v": 1, "cmd": "restore"}, timeout=None), on_done, parent=self
-        )
+    def _restore_async(self, on_done):
+        self._restore_worker = _submit_change(self, {"v": 1, "cmd": "restore"}, on_done)
+        return self._restore_worker is not None
 
     def _ui_restore(self):
         """Клик «Вернуть исходный лимит» в вкладке: источник — UI."""
+        if mutation_busy(self):
+            return
         self._source = "UI"
         self._on_restore()
 
     def _on_restore(self):
-        if getattr(self, "_resetting", False):
-            return
-        self._active_profile = None
+        if mutation_busy(self):
+            return False
         self.btn_restore.setEnabled(False)
         self._set_status(i18n.t("Возвращаю исходный лимит…"), ok=True)
-        self._restore_async(self._restore_done)
+        if not self._restore_async(self._restore_done):
+            self.btn_restore.setEnabled(True)
+            return False
+        return True
 
     def _restore_done(self, resp):
         self.btn_restore.setEnabled(True)
@@ -735,7 +775,9 @@ class GpuWidget(QWidget):
             self._drift_reported = None
             self._set_status(i18n.t("Исходный лимит возвращён."), ok=True)
             self.profile_desc.setText(i18n.t("Профиль не применён."))
-            self._journal("restore", i18n.t("лимит GPU"), why=i18n.t("возврат исходного лимита"))
+            self._active_profile = None
+            self._state = resp.get("after") or self._state
+            self._journal("restore", i18n.t("лимит GPU"), why=i18n.t("возврат исходного лимита"), verified=resp)
             self.profile_group.setExclusive(False)
             for b in self.profile_btns.values():
                 b.setChecked(False)
@@ -773,7 +815,7 @@ class GpuWidget(QWidget):
             pass
 
     def _journal(self, kind: str, target: str, before=None, after=None, why: str = "",
-                 toast: tuple | None = None):
+                 toast: tuple | None = None, verified=None):
         """Строка в журнал + тост.
 
         `toast=(текст, вид)` — когда тост должен отличаться от общей подписи
@@ -782,8 +824,11 @@ class GpuWidget(QWidget):
         try:
             import gd_journal
 
-            gd_journal.record(kind, target, before, after, why=why,
-                              source=getattr(self, "_source", "UI"))
+            source = getattr(self, "_source", "UI")
+            if verified is not None:
+                gd_devices.record(self, "gpu", verified, target, source, restore=kind == "restore")
+            else:
+                gd_journal.record(kind, target, before, after, why=why, source=source, reversible=False)
             import gd_toast
 
             text, tone = toast if toast else (
@@ -800,6 +845,7 @@ class GpuWidget(QWidget):
             name, self._want_profile = self._want_profile, None
             if name:
                 self.profile_result.emit(name, False)
+                _reject_probe(self)
 
     def reset_completed(self) -> None:
         self._active_profile = None
@@ -814,16 +860,19 @@ class GpuWidget(QWidget):
         self.profile_group.setExclusive(True)
         self._tick_later()
 
-    def apply_profile(self, name: str, source: str = i18n.t("трей")):
-        """Применить профиль GPU извне (или вернуть исходный лимит)."""
-        if (getattr(self, "_resetting", False) or gd_bg.is_running(self._apply_worker)
-                or gd_bg.is_running(self._restore_worker)):
-            return False        # идёт другое применение — не обещаем успех
+    def apply_profile(self, name: str, source: str = i18n.t("трей"), *, on_done=None, background=False):
+        if mutation_busy(self):
+            return False
         self._source = source
-        if name == "restore":
-            self._on_restore()
-            return True
-        return self._on_profile(name)
+        self._profile_request = on_done, background
+        try:
+            accepted = self._on_restore() if name == "restore" else self._on_profile(name)
+        except Exception:
+            self._profile_request = None
+            raise
+        if not accepted:
+            self._profile_request = None
+        return accepted
 
     def apply_limit(self, watts: int, source: str = i18n.t("трей"),
                     autostart: bool = False):
@@ -833,8 +882,7 @@ class GpuWidget(QWidget):
         слайдера: вкладка могла ещё не открываться, и границы были бы чужими.
         `autostart=True` — возврат плана при запуске (меняются только подписи).
         """
-        if (getattr(self, "_resetting", False) or gd_bg.is_running(self._apply_worker)
-                or gd_bg.is_running(self._restore_worker)):
+        if mutation_busy(self):
             self._set_status(i18n.t("занято: операция уже выполняется"), ok=False)
             return
         import gd_metrics
@@ -996,6 +1044,15 @@ class GpuWidget(QWidget):
                    "Система вернула своё значение — примените лимит снова.",
                    v0=plan, v1=cur),
             ok=False)
+
+    def show_applied(self, snapshot: dict) -> None:
+        """Временный режим не перезаписывает план автозапуска."""
+        self._active_profile = snapshot.get("profile")
+        self.profile_group.setExclusive(False)
+        for pid, button in self.profile_btns.items():
+            button.setChecked(pid == self._active_profile)
+        self.profile_group.setExclusive(True)
+        self.profile_desc.setText(i18n.t("Лимит {v0} Вт применён.", v0=snapshot["pl"]))
 
     def current_profile(self):
         return getattr(self, "_active_profile", None)

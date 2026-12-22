@@ -61,6 +61,24 @@ def test_version_has_single_source():
     assert not offenders, "версия вписана мимо APP_VERSION — " + ", ".join(offenders)
 
 
+def test_installer_version_is_supplied_by_the_release_script():
+    """Компиляция без версии не должна выдавать установщик с номером предыдущего релиза."""
+    setup = (ROOT / "installer" / "Gammadrilon.iss").read_text(encoding="utf-8-sig")
+    build = (ROOT / "build_release.ps1").read_text(encoding="utf-8-sig")
+    assert "/DAppVersion=$setupVersion" in build
+    assert not re.search(r"(?m)^\s*#define\s+AppVersion\s+", setup)
+    assert re.search(r"#ifndef AppVersion\s+#error ", setup)
+    assert "VersionInfoVersion={#AppVersion}" in setup.splitlines()
+
+
+def test_readme_qa_commands_reference_real_scripts():
+    text = (ROOT / "README.md").read_text(encoding="utf-8-sig")
+    assert not re.search(r"[\x00-\x08\x0b-\x1f]", text)
+    scripts = {Path(p.replace("\\", "/")) for p in re.findall(r"(?m)^python (tools\S+\.py)", text)}
+    assert {Path(f"tools/{name}_check.py") for name in ("a11y", "visual", "pages", "utils", "lang")} <= scripts
+    assert all((ROOT / path).is_file() for path in scripts)
+
+
 def test_theme_slider_disabled_selectors_are_scoped():
     """Состояние :disabled пишем после подэлемента.
 

@@ -432,7 +432,8 @@ def test_exit_restores_game_boost_and_reports_failure(monkeypatch):
     monkeypatch.setattr(gd_journal, "record", record)
     boost = NS(stop=Mock(return_value=(False, "restore failed")))
     window = NS(config={"settings": {}}, _utils_page=NS(_boost=boost),
-                _restore_before_shutdown=lambda: (True, ""), _ddc=None, gamma_controller=NS(reset=Mock()))
+                _restore_before_shutdown=lambda: (True, ""), _ddc=None,
+                gamma_controller=NS(restore_on_exit=Mock(return_value=True)))
     result = main.MainWindow._cleanup_for_exit(window)
     boost.stop.assert_called_once()
     assert result == {"ok": False, "errors": ["restore failed"]}

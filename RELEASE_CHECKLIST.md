@@ -8,18 +8,20 @@
 - [ ] номер версии в `APP_VERSION` (`main.py`) — единственное место с версией;
       вписать «v3.x» где-то ещё (в том числе в README, чеклисте, spec, CI или
       `build_release.ps1`) не даст `pytest` — тест `test_version_has_single_source`
-- [ ] `V3_PROGRESS.md` дописан: что вошло, что осознанно не вошло и почему
+- [ ] `PLAN.md` и заметки к выпуску обновлены: что вошло, ограничения и проверки
 - [ ] `ruff check .` — чисто
 - [ ] `python -m pytest` — чисто (версия, переводы, spec, способ упаковки zip)
 - [ ] `$env:GD_SMOKE=1; python -m pytest tests/test_smoke.py` — окно живо (offscreen):
       заодно проверяются стоп-кран в диалоге клавиш и палитре, поиск по настройкам,
       копирование из журнала
 - [ ] `python tools/pages_check.py` и `python tools/pages_check.py --lang en` —
-      10 вкладок на пустом профиле, ни одна не падает (RU и EN)
+      все 8 вкладок на пустом профиле (RU и EN); отдельно `--no-sensors`
+- [ ] `python tools/utils_check.py` и с `--lang en` — разделы «Утилит»
+- [ ] `python -m pytest -q tests/test_modes_window.py` — режим, таймер, возврат, журнал, смена языка
 - [ ] `python tools/visual_check.py --theme light --suffix @light` — светлая тема не разъехалась
 - [ ] `python tools/a11y_check.py` — у всех кнопок и списков есть имя, все доступны с Tab
 - [ ] `python tools/lang_check.py` — смена языка RU→EN→RU на живом окне без падений
-- [ ] `python tools/visual_check.py` — 5 стабильных страниц совпали с эталоном
+- [ ] `python tools/visual_check.py` — стабильные страницы совпали с эталоном при 100% и 150%
       (менялась вёрстка — `--update` и глазами сравнить `build/shots/baseline`
       с `build/shots/current`)
 - [ ] `python tools/soak_check.py --minutes 6` — память не растёт без переключений;
@@ -37,7 +39,7 @@
 - [ ] `build_release.ps1` запускает `Gammadrilon.exe --selftest` для обеих сборок
       во временных профилях. Нужны «провалов: 0 из 16», `OK TLS` и код 0
       (таймаут 120 с на каждый EXE).
-- [ ] `tools/release_check.ps1` — тихая установка → `--selftest` установленного exe →
+- [ ] `tools/release_check.ps1` — **на чистой тестовой системе**: тихая установка → `--selftest` установленного exe →
       удаление, все шаги зелёные (проверяет установщик, а не только сборку)
 - [ ] установка в путь с кириллицей и пробелом (`C:\Тест Программы\Gammadrilon`):
       ставится, `--selftest` без провалов, удаляется

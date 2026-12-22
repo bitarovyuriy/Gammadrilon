@@ -13,6 +13,11 @@
 значения, версии и пути; весь остальной текст — один шрифт Segoe UI.
 """
 
+from pathlib import Path
+
+# В исходниках и в PyInstaller __file__ лежит у корня ресурсов.
+_CONTROLS = (Path(__file__).resolve().parent / "assets" / "controls").as_posix()
+
 # Neutral surfaces and high-contrast monochrome actions in both modes.
 DARK = {
     "PAPER": "#0D0D0D",
@@ -28,6 +33,8 @@ DARK = {
     "NAVY_PRESSED": "#CECECE",
     "ON_ACCENT": "#111111",
     "TRACK": "#444444",
+    "BUTTON_BORDER": "#555555",
+    "DISABLED": "#929292",
     "GOOD": "#E2E2E2",
     "WARN": "#CCCCCC",
     "PRESSED": "#252525",
@@ -56,6 +63,8 @@ LIGHT = {
     "NAVY_PRESSED": "#080808",
     "ON_ACCENT": "#FFFFFF",
     "TRACK": "#CBCBCB",
+    "BUTTON_BORDER": "#B3B3B3",
+    "DISABLED": "#686868",
     "GOOD": "#303030",
     "WARN": "#484848",
     "PRESSED": "#E6E6E6",
@@ -79,6 +88,7 @@ CONTRAST_PAIRS = (
     ("INK", "PAPER"), ("INK", "SURFACE"),
     ("ON_ACCENT", "ACCENT"), ("ON_ACCENT", "NAVY"), ("ON_ACCENT", "NAVY_HOVER"),
     ("WARN", "PAPER"), ("WARN", "SURFACE"), ("WARN", "DEEP"),
+    ("DISABLED", "DEEP"), ("DISABLED", "PAPER"),
     ("DANGER", "DANGER_BG"), ("GOOD", "PAPER"),
 )
 
@@ -277,6 +287,13 @@ QLabel#BigValue {
     color: @INK@;
 }
 
+QLabel#SensorValue {
+    font-family: @DIGIT_FONT@;
+    font-size: 22px;
+    font-weight: 600;
+    color: @INK@;
+}
+
 QLabel#RowValue {
     font-family: @DIGIT_FONT@;
     font-size: @FONT_VALUE_S@;
@@ -343,17 +360,19 @@ QTabWidget#SubTabs QTabBar::tab:focus {
 
 /* «i» в кружке у заголовка карточки: подсказка без зависимости от глифа ⓘ */
 QPushButton#CardInfo {
-    color: @MUTED@;
-    border: 1px solid @MUTED@;
-    border-radius: @RADIUS@;
+    color: @INK2@;
+    border: 1px solid @TRACK@;
+    border-radius: 13px;
     min-width: 24px;
     max-width: 24px;
     min-height: 24px;
     max-height: 24px;
     padding: 0;
-    font-size: 10px;
+    font-size: @FONT_SMALL@;
+    font-weight: 600;
 }
 
+QPushButton#CardInfo:hover:enabled,
 QPushButton#CardInfo:focus {
     border-color: @ACCENT@;
 }
@@ -366,6 +385,11 @@ QPushButton#CardLabel {
     min-height: 0;
     text-align: left;
     font-size: @FONT_SMALL@;
+}
+
+QPushButton#CardLabel:hover:enabled {
+    text-decoration: underline;
+    color: @INK@;
 }
 
 QPushButton#CardLabel:focus {
@@ -421,6 +445,45 @@ QFrame#TileResize:hover {
 QFrame#DropLine {
     background: @INK@;
     border: none;
+}
+
+/* Вторичные действия пульта. Рамка и фон показывают, что подпись нажимается. */
+QPushButton#PanelTool {
+    color: @INK2@;
+    border: 1px solid @TRACK@;
+    background: @PAPER@;
+    padding: 0 10px;
+    min-height: 28px;
+    font-size: @FONT_SMALL@;
+    border-radius: 8px;
+}
+
+QPushButton#PanelTool:hover:enabled {
+    color: @INK@;
+    background: @PRESSED@;
+    border-color: @MUTED@;
+}
+
+QPushButton#PanelTool:checked:enabled {
+    color: @ON_ACCENT@;
+    background: @NAVY@;
+    border-color: @NAVY@;
+}
+
+QPushButton#PanelTool:checked:hover:enabled {
+    background: @NAVY_HOVER@;
+}
+
+QPushButton#PanelTool:checked:pressed:enabled {
+    background: @NAVY_PRESSED@;
+}
+
+QPushButton#PanelTool:pressed:enabled {
+    background: @MID@;
+}
+
+QPushButton#PanelTool:focus:enabled {
+    border: 2px solid @ACCENT@;
 }
 
 /* === титлбар ============================================================== */
@@ -565,6 +628,10 @@ QLabel#NavText {
     background: transparent;
 }
 
+QWidget#NavItem[active="true"]:focus {
+    border-color: @ACCENT@;
+}
+
 QWidget#NavItem[active="true"] QLabel#NavText {
     color: @ACCENT@;
     font-weight: 600;
@@ -660,7 +727,7 @@ QFrame#StatusSep {
 /* === кнопки ============================================================== */
 QPushButton {
     background: @SURFACE@;
-    border: 1px solid @RULE@;
+    border: 1px solid @BUTTON_BORDER@;
     border-radius: @RADIUS@;
     color: @INK2@;
     padding: 0 12px;
@@ -686,10 +753,15 @@ QPushButton:focus {
 
 /* выключенная кнопка обязана выглядеть выключенной: иначе интерфейс обещает
    действие, которого нет (ТЗ 5/7 — честность состояния, а не «серая красота») */
-QPushButton:disabled {
-    background: @PRESSED@;
+QPushButton:disabled,
+QPushButton#PrimaryButton:disabled,
+QPushButton#Segment:disabled,
+QPushButton#ToggleButton:disabled,
+QPushButton#PanelTool:disabled,
+QPushButton#SmallButton:disabled {
+    background: @DEEP@;
     border-color: @RULE@;
-    color: @MUTED@;
+    color: @DISABLED@;
 }
 
 QPushButton#PrimaryButton {
@@ -707,12 +779,6 @@ QPushButton#PrimaryButton:hover:enabled {
 QPushButton#PrimaryButton:pressed:enabled {
     background: @NAVY_PRESSED@;
     border-color: @NAVY_PRESSED@;
-}
-
-QPushButton#PrimaryButton:disabled {
-    background: @TRACK@;
-    border-color: @RULE@;
-    color: @MUTED@;
 }
 
 QPushButton#Segment {
@@ -739,12 +805,8 @@ QPushButton#Segment:checked:pressed:enabled {
     background: @NAVY_PRESSED@;
 }
 
-QPushButton#Segment:disabled {
-    border-color: @RULE@;
-    color: @MUTED@;
-}
-
-QPushButton#Segment:checked:disabled {
+QPushButton#Segment:checked:disabled,
+QPushButton#ToggleButton:checked:disabled {
     background: @TRACK@;
     border-color: @TRACK@;
     color: @MUTED@;
@@ -753,7 +815,7 @@ QPushButton#Segment:checked:disabled {
 QPushButton#GhostButton {
     background: transparent;
     border-color: transparent;
-    color: @MUTED@;
+    color: @INK2@;
 }
 
 QPushButton#GhostButton:hover:enabled {
@@ -767,15 +829,19 @@ QPushButton#GhostButton:pressed:enabled {
     color: @INK@;
 }
 
+QPushButton#GhostButton:focus:enabled {
+    border-color: @ACCENT@;
+}
+
 QPushButton#GhostButton:disabled {
     background: transparent;
     border-color: transparent;
-    color: @MUTED@;
+    color: @DISABLED@;
 }
 
 QPushButton#ToggleButton {
     color: @ACCENT@;
-    border-color: @TRACK@;
+    border-color: @BUTTON_BORDER@;
 }
 
 QPushButton#ToggleButton:hover:enabled {
@@ -796,9 +862,8 @@ QPushButton#ToggleButton:checked:hover:enabled {
     border-color: @NAVY_HOVER@;
 }
 
-QPushButton#ToggleButton:disabled {
-    border-color: @RULE@;
-    color: @MUTED@;
+QPushButton#ToggleButton:checked:pressed:enabled {
+    background: @NAVY_PRESSED@;
 }
 
 QPushButton#Segment:focus:enabled,
@@ -808,6 +873,7 @@ QPushButton#ToggleButton:focus:enabled {
 
 /* Рамка контрастирует с акцентной заливкой и фоном контейнера. */
 QPushButton#PrimaryButton:focus:enabled,
+QPushButton#PanelTool:checked:focus:enabled,
 QPushButton#Segment:checked:focus:enabled,
 QPushButton#ToggleButton:checked:focus:enabled {
     border: 2px solid @FOCUS_ON_ACCENT@;
@@ -839,9 +905,9 @@ QPushButton#DangerButton:focus {
 }
 
 QPushButton#DangerButton:disabled {
-    background: @DANGER_BG@;
-    border-color: @DANGER_BORDER@;
-    color: @MUTED@;
+    background: @DEEP@;
+    border-color: @RULE@;
+    color: @DISABLED@;
 }
 
 QPushButton#SmallButton {
@@ -938,16 +1004,9 @@ QComboBox::drop-down {
 }
 
 QComboBox::down-arrow {
-    image: none;
-    width: 0;
-    height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid @MUTED@;
-}
-
-QComboBox::down-arrow:disabled {
-    border-top-color: @TRACK@;
+    image: url("@CONTROLS@/down-@THEME@.svg");
+    width: 12px;
+    height: 12px;
 }
 
 QComboBox QAbstractItemView {
@@ -1004,7 +1063,7 @@ QSpinBox::up-button,
 QDoubleSpinBox::up-button,
 QSpinBox::down-button,
 QDoubleSpinBox::down-button {
-    subcontrol-origin: border;
+    subcontrol-origin: padding;
     width: 20px;
     background: @SURFACE@;
     border: none;
@@ -1014,13 +1073,13 @@ QDoubleSpinBox::down-button {
 QSpinBox::up-button,
 QDoubleSpinBox::up-button {
     subcontrol-position: top right;
-    border-top-right-radius: @RADIUS@;
+    border-top-right-radius: 9px;
 }
 
 QSpinBox::down-button,
 QDoubleSpinBox::down-button {
     subcontrol-position: bottom right;
-    border-bottom-right-radius: @RADIUS@;
+    border-bottom-right-radius: 9px;
 }
 
 QSpinBox::up-button:hover,
@@ -1039,30 +1098,16 @@ QDoubleSpinBox::down-button:pressed {
 
 QSpinBox::up-arrow,
 QDoubleSpinBox::up-arrow {
-    image: none;
-    width: 0;
-    height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-bottom: 5px solid @MUTED@;
+    image: url("@CONTROLS@/up-@THEME@.svg");
+    width: 10px;
+    height: 10px;
 }
 
 QSpinBox::down-arrow,
 QDoubleSpinBox::down-arrow {
-    image: none;
-    width: 0;
-    height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid @MUTED@;
-}
-
-QSpinBox::up-arrow:disabled,
-QSpinBox::down-arrow:disabled,
-QDoubleSpinBox::up-arrow:disabled,
-QDoubleSpinBox::down-arrow:disabled {
-    border-bottom-color: @TRACK@;
-    border-top-color: @TRACK@;
+    image: url("@CONTROLS@/down-@THEME@.svg");
+    width: 10px;
+    height: 10px;
 }
 
 /* === слайдеры ============================================================= */
@@ -1178,14 +1223,25 @@ QRadioButton::indicator:checked {
     border-color: @ACCENT@;
 }
 
+QCheckBox::indicator:checked,
+QListWidget::indicator:checked,
+QListView::indicator:checked {
+    image: url("@CONTROLS@/check-@THEME@.svg");
+}
+
 QCheckBox:focus,
 QRadioButton:focus {
     color: @INK@;
 }
 
-QCheckBox:focus::indicator,
-QRadioButton:focus::indicator {
+QCheckBox::indicator:focus,
+QRadioButton::indicator:focus {
     border-color: @ACCENT@;
+}
+
+QCheckBox::indicator:checked:focus,
+QRadioButton::indicator:checked:focus {
+    border-color: @FOCUS_ON_ACCENT@;
 }
 
 QCheckBox:disabled,
@@ -1230,6 +1286,15 @@ QListView:focus {
 QTableWidget::item {
     padding: 8px 10px;
     border-bottom: 1px solid @RULE@;
+}
+
+QTableWidget#HotkeysTable::item {
+    padding: 4px 6px;
+}
+
+QTableWidget#ResolversTable::item,
+QTableWidget#ResolversTable QHeaderView::section {
+    padding: 4px;
 }
 
 QTableWidget::item:hover {
@@ -1447,7 +1512,7 @@ QScrollBar::sub-page:horizontal {
 def build_stylesheet() -> str:
     """Собрать единый QSS из активной палитры и токенов геометрии."""
     qss = _QSS
-    tokens = {**active(), **GEOMETRY}
+    tokens = {**active(), **GEOMETRY, "CONTROLS": _CONTROLS, "THEME": active_name()}
     for key, value in tokens.items():
         qss = qss.replace(f"@{key}@", value)
     return qss

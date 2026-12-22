@@ -21,6 +21,7 @@ import gd_helper
 import gd_proc
 
 import gd_bg
+import gd_devices
 
 # фикс PyQt5 для не-ASCII пути к окружению (см. комментарий в main.py)
 try:
@@ -55,9 +56,10 @@ import gd_i18n as i18n  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 PIPE_NAME = r"\\.\pipe\GammadrilonPower"
 
-BOOST_LABELS = [i18n.t("Выключен"), i18n.t("Включён"), i18n.t("Агрессивный"), i18n.t("Эффективный"), i18n.t("Эффективный агрессивный")]
-COOL_LABELS = [i18n.t("Пассивное"), i18n.t("Активное")]
-PROFILE_NAMES = {"eco": i18n.t("ЭКО"), "normal": i18n.t("НОРМАЛ"), "boost": i18n.t("БУСТ"), "custom": i18n.t("СВОЙ")}
+# Язык профиля становится известен после импорта, при создании окна.
+BOOST_LABELS = ("Выключен", "Включён", "Агрессивный", "Эффективный", "Эффективный агрессивный")
+COOL_LABELS = ("Пассивное", "Активное")
+PROFILE_NAMES = {"eco": "ЭКО", "normal": "НОРМАЛ", "boost": "БУСТ", "custom": "СВОЙ"}
 
 _TURBO_TIP = (
     i18n.t("99% — способ отключить Turbo Boost: частота держится ниже последнего P-state. На Intel работает предсказуемо, на AMD — частично (зависит от CPPC/PBO и BIOS). Температура при этом не гарантирована — смотрите сенсоры ниже.")
@@ -595,6 +597,19 @@ def make_card(title: str, tip: str = ""):
 # --------------------------------------------------------------------------
 
 
+def _submit_change(page, payload, update, on_done, background):
+    page._apply_busy = True
+    page._set_busy(True)
+    page._mutation_worker = gd_bg.submit(
+        lambda: gd_devices.perform("cpu", page.client, payload, background=background),
+        lambda resp: gd_devices.finish(resp, update, on_done), parent=page)
+    if page._mutation_worker is None:
+        page._apply_busy = False
+        page._set_busy(False)
+        return False
+    return True
+
+
 class PowerWindow(QWidget):
     def __init__(self, standalone: bool = True):
         super().__init__()
@@ -665,7 +680,7 @@ class PowerWindow(QWidget):
         self.btn_clean_clones.setEnabled(not busy)
 
     def _mutation_busy(self) -> bool:
-        return (self._shutting_down or getattr(self, "_resetting", False)
+        return (self._shutting_down or getattr(self, "_resetting", False) or getattr(self, "_change_locked", False)
                 or self._apply_busy or self._leftover_busy or self._clones_busy)
 
     def set_resetting(self, resetting: bool) -> None:
@@ -734,13 +749,12 @@ class PowerWindow(QWidget):
                          (self.lbl_perf, i18n.t("производит.")), (self.lbl_temp, i18n.t("температура"))):
             col = QVBoxLayout()
             col.setSpacing(th.SPACE_XS)
-            lbl.setObjectName("Value")
+            lbl.setObjectName("SensorValue")
             c = QLabel(cap)
             c.setObjectName("Hint")
             col.addWidget(lbl)
             col.addWidget(c)
-            metrics.addLayout(col)
-        metrics.addStretch(1)
+            metrics.addLayout(col, 1)
         lay2.addLayout(metrics)
         self.spark = Sparkline()
         lay2.addWidget(self.spark)
@@ -794,13 +808,13 @@ class PowerWindow(QWidget):
         # скринридер читает только значение («Агрессивный») — без имени не ясно,
         # что именно выбрано; имя даёт контекст
         self.cb_boost.setAccessibleName(i18n.t("Режим усиления"))
-        self.cb_boost.addItems(BOOST_LABELS)
+        self.cb_boost.addItems([i18n.t(name) for name in BOOST_LABELS])
         grid4.addWidget(self.cb_boost, 0, 1, 1, 2)
 
         grid4.addWidget(self._hint(i18n.t("Охлаждение")), 1, 0)
         self.cb_cool = QComboBox()
         self.cb_cool.setAccessibleName(i18n.t("Охлаждение"))
-        self.cb_cool.addItems(COOL_LABELS)
+        self.cb_cool.addItems([i18n.t(name) for name in COOL_LABELS])
         grid4.addWidget(self.cb_cool, 1, 1, 1, 2)
 
         lay4.addLayout(grid4)
@@ -817,7 +831,7 @@ class PowerWindow(QWidget):
         # --- низ ---
         bottom = QHBoxLayout()
         self.btn_restore = QPushButton(i18n.t("Вернуть как было"))
-        self.btn_restore.clicked.connect(self._restore)
+        self.btn_restore.clicked.connect(lambda: self.apply_profile("restore", source="UI"))
         bottom.addWidget(self.btn_restore)
         # кнопка видна только тогда, когда в системе нашлись свои копии схем
         # (остатки прошлых сессий) — иначе она была бы загадкой
@@ -848,6 +862,8 @@ class PowerWindow(QWidget):
 
     # -- действия ----------------------------------------------------------
     def _on_profile_click(self, pid: str):
+        if self._mutation_busy():
+            return
         self._source = "UI"
         if pid == "custom":
             self._custom_mode = True
@@ -859,6 +875,8 @@ class PowerWindow(QWidget):
         self._call_apply({"cmd": "apply", "profile": pid})
 
     def _apply_custom(self):
+        if self._mutation_busy():
+            return
         self._source = "UI"
         custom = {
             "max_state": self.sl_max.value(),
@@ -868,20 +886,12 @@ class PowerWindow(QWidget):
         }
         self._call_apply({"cmd": "apply", "profile": "custom", "custom": custom})
 
-    def _call_apply(self, payload: dict):
-        """Применить профиль: компаньон поднимается здесь (это осознанный клик
-        пользователя), а запись идёт в фоне — окно не замирает."""
+    def _call_apply(self, payload: dict, *, on_done=None, background=False):
         if self._mutation_busy():
-            return
-        self._apply_busy = True
+            return False
         self._freq_before = self._last_mhz
-        self._set_busy(True)
         self._set_bottom_status(i18n.t("Применяю профиль CPU…"), ok=True)
-        self._mutation_worker = gd_bg.submit(
-            lambda: self.client.call(payload, timeout=None),
-            lambda resp: self._apply_done(resp, payload),
-            parent=self,
-        )
+        return _submit_change(self, payload, lambda resp: self._apply_done(resp, payload), on_done, background)
 
     def _apply_done(self, resp: dict, payload: dict):
         self._apply_busy = False
@@ -889,7 +899,7 @@ class PowerWindow(QWidget):
         if resp.get("ok"):
             self._set_bottom_status(i18n.t("Профиль применён. Проверяю реакцию частоты…"), ok=True)
             self._refresh_status()
-            self._journal_apply(payload)
+            self._journal_apply(payload, resp)
             # реакцию частоты проверяем только когда сенсоры живы (вкладка открыта)
             if self._sensor_timer.isActive():
                 QTimer.singleShot(4500, self._freq_reaction_check)
@@ -900,41 +910,14 @@ class PowerWindow(QWidget):
             # момент свёрнуто, и статус карточки никто не увидит
             self._notify_failure(i18n.t("Профиль не применён: {v0}", v0=resp.get('error')))
 
-    def _journal_apply(self, payload: dict):
-        """Записать изменение в журнал (ТЗ 5.5): дозапрос статуса — в фоне."""
-        gd_bg.submit(
-            lambda: read_status(self.client),
-            lambda st: self._journal_write(payload, st),
-            parent=self,
-        )
+    def _journal_apply(self, payload, reply):
+        import gd_toast
 
-    def _journal_write(self, payload: dict, st):
-        """Собственно запись в журнал и тост — после фонового опроса статуса."""
-        try:
-            import gd_journal
-
-            pid = payload.get("profile")
-            name = PROFILE_NAMES.get(pid, str(pid))
-            before = after = None
-            o = self._orig_values or {}
-            if o.get("max_state", {}).get("ac") is not None:
-                before = i18n.t("макс {v0}%", v0=o['max_state']['ac'])
-            st_data = st.get("data") if isinstance(st, dict) else None
-            if isinstance(st_data, dict) and st.get("ok"):
-                v = values_dict(st_data.get("values")).get("max_state", {}).get("ac")
-                if v is not None:
-                    after = i18n.t("макс {v0}%", v0=v)
-            gd_journal.record(
-                "cpu_profile", name, before, after,
-                why=i18n.t("профиль питания CPU"),
-                source=getattr(self, "_source", "UI"),
-            )
-            import gd_toast
-
-            tail = f" ({before} → {after})" if before and after else ""
-            gd_toast.show_toast(i18n.t("toast.cpu_profile", name=name, tail=tail), "ok")
-        except Exception:  # noqa: BLE001
-            pass
+        name = i18n.t(PROFILE_NAMES.get(payload.get("profile"), "CPU"))
+        gd_devices.record(self, "cpu", reply, name, getattr(self, "_source", "UI"))
+        before = gd_devices.describe("cpu", reply.get("before") or {})
+        after = gd_devices.describe("cpu", reply.get("after") or {})
+        gd_toast.show_toast(i18n.t("toast.cpu_profile", name=name, tail=f" ({before} → {after})"), "ok")
 
     def _freq_reaction_check(self):
         """Честность: показать, отреагировала ли частота на профиль (ТЗ 3.3)."""
@@ -952,15 +935,11 @@ class PowerWindow(QWidget):
                 ok=True,
             )
 
-    def _restore(self):
-        """Вернуть исходную схему — компаньон отвечает в фоне."""
+    def _restore(self, *, on_done=None, background=False):
         if self._mutation_busy():
-            return
-        self._apply_busy = True
-        self._set_busy(True)
+            return False
         self._set_bottom_status(i18n.t("Возвращаю исходную схему…"), ok=True)
-        self._mutation_worker = gd_bg.submit(
-            lambda: self.client.call({"cmd": "restore"}, timeout=None), self._restore_done, parent=self)
+        return _submit_change(self, {"cmd": "restore"}, self._restore_done, on_done, background)
 
     def _restore_done(self, resp: dict):
         self._apply_busy = False
@@ -971,11 +950,7 @@ class PowerWindow(QWidget):
             self._set_bottom_status(i18n.t("Схема возвращена к исходной."), ok=True)
             self._refresh_status()
             try:
-                import gd_journal
-
-                gd_journal.record("restore", i18n.t("питание CPU"),
-                                  why=i18n.t("возврат исходной схемы"),
-                                  source=getattr(self, "_source", "UI"))
+                gd_devices.record(self, "cpu", resp, i18n.t("питание CPU"), getattr(self, "_source", "UI"), restore=True)
                 import gd_toast
 
                 gd_toast.show_toast(i18n.t("toast.cpu_restore"), "info")
@@ -986,16 +961,14 @@ class PowerWindow(QWidget):
             self._notify_failure(i18n.t("Ошибка отката: {v0}", v0=resp.get('error')))
 
     # -- внешнее управление (трей, палитра команд) -------------------------
-    def apply_profile(self, pid: str, source: str = i18n.t("трей")):
-        """Применить профиль извне — как действие, а не загрузку пресета в контролы."""
+    def apply_profile(self, pid: str, source: str = i18n.t("трей"), *, on_done=None, background=False):
         if self._mutation_busy():
-            return
+            return False
         self._source = source
         if pid == "restore":
-            self._restore()
-            return
+            return self._restore(on_done=on_done, background=background)
         self._custom_mode = False
-        self._call_apply({"cmd": "apply", "profile": pid})
+        return self._call_apply({"cmd": "apply", "profile": pid}, on_done=on_done, background=background)
 
     def apply_custom(self, source: str = i18n.t("трей")):
         self._source = source
@@ -1153,7 +1126,7 @@ class PowerWindow(QWidget):
 
         if profile:
             self.status_dot.setStyleSheet(f"color: {th.GOOD};")
-            self.status_name.setText(f"{PROFILE_NAMES.get(profile, profile)}")
+            self.status_name.setText(i18n.t(PROFILE_NAMES.get(profile, profile)))
         elif self._active_is_clone:
             # активна наша копия, но state её не помнит: это не «исходная схема»
             self.status_dot.setStyleSheet(f"color: {th.WARN};")

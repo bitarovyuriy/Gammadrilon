@@ -397,3 +397,12 @@ def test_fresh_sensor_sample_still_live(tmp_path, monkeypatch):
     sample = _raw_sensors().sample()
     assert sample["temp_c"] == 61.5
     assert sample["vrm_c"] == 65.0
+
+
+def test_old_probe_cannot_replace_verified_limit_while_switching_modes(monkeypatch):
+    monkeypatch.setattr(gd_metrics, "start", lambda: None)
+    gd_metrics._record_gpu({"pl": 150}, 3.0)
+    gd_metrics._record_gpu({"pl": 220}, 2.0)   # опрос начался до применения
+    assert gd_metrics.gpu() == {"pl": 150}
+    gd_metrics._record_gpu({"pl": 210}, 4.0)   # более новое ручное изменение видно
+    assert gd_metrics.gpu() == {"pl": 210}

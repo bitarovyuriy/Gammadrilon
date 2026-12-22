@@ -89,4 +89,4 @@ def test_move_to_ascii_refuses_while_winws_running(tmp_path, monkeypatch):
 
     ok, message, _ = gd_zapret.move_to_ascii(str(src), str(tmp_path / "dst"))
 
-    assert not ok and "winws" in message
+    assert not ok and "процесс zapret" in message

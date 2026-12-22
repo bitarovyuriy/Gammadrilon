@@ -37,7 +37,7 @@ def test_default_layout_is_valid():
 
 def test_default_layout_ids_match_catalog():
     assert gd_dashboard.tile_ids(gd_dashboard.default_layout()) == [
-        "w.cpu", "w.gpu", "w.ram", "w.power", "w.dns", "w.zapret",
+        "w.gamma", "w.cpu", "w.gpu", "w.ram", "w.power", "w.gpu_limit",
     ]
 
 
@@ -186,8 +186,8 @@ def test_normalize_repairs_bad_row_height():
 
 def test_move_tile_within_row():
     layout = gd_dashboard.default_layout()
-    moved = gd_dashboard.move_tile(layout, "w.cpu", 0, 2)
-    assert [t["id"] for t in moved["rows"][0]["tiles"]] == ["w.gpu", "w.ram", "w.cpu"]
+    moved = gd_dashboard.move_tile(layout, "w.cpu", 1, 2)
+    assert [t["id"] for t in moved["rows"][1]["tiles"]] == ["w.gpu", "w.ram", "w.cpu"]
     assert _all_rows_sum(moved)
     # вход не мутирован
     assert gd_dashboard.tile_ids(layout) == gd_dashboard.tile_ids(gd_dashboard.default_layout())
@@ -225,7 +225,7 @@ def test_set_width_stops_at_neighbour_minimum():
     layout = gd_dashboard.default_layout()
     # gpu стоит на своём минимуме (4) и не отдаёт, ram отдаёт одну колонку
     wide = gd_dashboard.set_width(layout, "w.cpu", 12)
-    row0 = wide["rows"][0]
+    row0 = wide["rows"][1]
     assert [t["w"] for t in row0["tiles"]] == [5, 4, 3]
     assert _row_sum(row0) == gd_dashboard.COLUMNS
     assert _all_rows_sum(wide)
@@ -282,7 +282,7 @@ def test_add_tile_duplicate_is_noop():
 
 def test_add_tile_appears_and_rebalances():
     layout = gd_dashboard.default_layout()
-    added = gd_dashboard.add_tile(layout, "w.rules", 0)
+    added = gd_dashboard.add_tile(layout, "w.rules", 1)
     ids = gd_dashboard.tile_ids(added)
     assert ids.count("w.rules") == 1
     assert _all_rows_sum(added)
@@ -292,11 +292,11 @@ def test_add_tile_appears_and_rebalances():
 
 def test_remove_tile():
     layout = gd_dashboard.default_layout()
-    removed = gd_dashboard.remove_tile(layout, "w.dns")
+    removed = gd_dashboard.remove_tile(layout, "w.gpu_limit")
     assert gd_dashboard.tile_ids(removed) == [
-        "w.cpu", "w.gpu", "w.ram", "w.power", "w.zapret",
+        "w.gamma", "w.cpu", "w.gpu", "w.ram", "w.power",
     ]
-    row1 = removed["rows"][1]
+    row1 = removed["rows"][2]
     assert row1["tiles"] == [{"id": "w.power", "w": 12}]
     assert _all_rows_sum(removed)
     # вход не мутирован
@@ -312,7 +312,7 @@ def test_set_row_height_valid():
     layout = gd_dashboard.default_layout()
     changed = gd_dashboard.set_row_height(layout, 0, "S")
     assert changed["rows"][0]["h"] == "S"
-    assert changed["rows"][1]["h"] == "S"  # вторая строка и так S — не тронута
+    assert changed["rows"][1] == layout["rows"][1]
     assert _all_rows_sum(changed)
 
 
@@ -334,3 +334,15 @@ def test_mutation_functions_do_not_mutate_input():
     gd_dashboard.set_row_height(layout, 0, "S")
     gd_dashboard.normalize(layout)
     assert layout == before
+
+def test_previous_layout_keeps_network_order_and_is_not_resaved(tmp_path):
+    layout = {"version": 1, "rows": [
+        {"h": "M", "tiles": [{"id": "w.cpu", "w": 4}, {"id": "w.gpu", "w": 4}, {"id": "w.ram", "w": 4}]},
+        {"h": "S", "tiles": [{"id": "w.power", "w": 6}, {"id": "w.dns", "w": 6}]},
+        {"h": "M", "tiles": [{"id": "w.zapret", "w": 12}]},
+    ]}
+    path = tmp_path / "dashboard.json"
+    assert gd_dashboard.save_layout(layout, path)
+    before = path.read_bytes()
+    assert gd_dashboard.load_layout(path) == layout
+    assert path.read_bytes() == before

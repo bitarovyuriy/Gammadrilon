@@ -22,6 +22,7 @@ import gd_i18n as i18n
 
 import gd_dns
 import gd_paths
+import gd_presets
 import gd_state
 
 import json
@@ -99,7 +100,10 @@ def _valid_load_below(value) -> bool:
         return True
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(float(value))
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def valid_rule(rule: object) -> bool:
@@ -108,13 +112,19 @@ def valid_rule(rule: object) -> bool:
     Повреждённое правило (trigger-список, condition не-словарь, load_below строкой,
     action не-словарь) раньше роняло таблицу и таймер — такие записи отбрасываем.
     """
-    if not isinstance(rule, dict):
+    if not isinstance(rule, dict) or not gd_state.valid_json_utf8(rule):
+        return False
+    if "enabled" in rule and not isinstance(rule["enabled"], bool):
+        return False
+    if "name" in rule and not isinstance(rule["name"], str):
+        return False
+    if "id" in rule and not isinstance(rule["id"], str):
         return False
     trigger = rule.get("trigger")
     if not isinstance(trigger, dict):
         return False
     ttype = trigger.get("type")
-    if ttype not in TRIGGER_TYPES:
+    if not isinstance(ttype, str) or ttype not in TRIGGER_TYPES:
         return False
     if ttype == "process_start":
         process = trigger.get("process")
@@ -178,6 +188,26 @@ def save_rules(rules: list[dict]) -> bool:
     return ok
 
 
+def bind_presets(presets: list[dict]) -> bool:
+    """До перестановки списка закрепить старые индексы за UUID в файле правил."""
+    if not presets:
+        return True
+    rules = load_rules()
+    if RECOVERY == "no_backup":
+        return False
+    return not bind_actions(rules, presets) or save_rules(rules)
+
+
+def bind_actions(rules: list[dict], presets: list[dict]) -> bool:
+    """Обновить ссылки в проверенных правилах, не обращаясь к файлам."""
+    changed = False
+    for rule in rules:
+        action = rule["action"]
+        if action.get("kind") == "gamma_preset":
+            changed |= gd_presets.bind(presets, action)
+    return changed
+
+
 def recovery_note() -> str:
     """Строка для вкладки «Правила» о восстановлении файла. Пусто — всё в порядке."""
     if RECOVERY == "backup":
@@ -199,7 +229,7 @@ def new_rule() -> dict:
     }
 
 
-def describe(rule: dict) -> tuple[str, str, str]:
+def describe(rule: dict, presets: list[dict] | None = None) -> tuple[str, str, str]:
     """(триггер, условие, действие) — человекочитаемо для таблицы."""
     if not isinstance(rule, dict):
         return "—", "—", "—"
@@ -247,6 +277,12 @@ def describe(rule: dict) -> tuple[str, str, str]:
         act = (i18n.t("Профиль гаммы: пресет #{v0}", v0=int(index) + 1)
                if isinstance(index, int) and not isinstance(index, bool)
                else i18n.t("Профиль гаммы: не выбран"))
+        if "preset_id" in a:
+            index = gd_presets.resolve(presets or [], a)
+            if presets and index >= 0:
+                act = i18n.t("Пресет: {v0}", v0=presets[index]["name"])
+            else:
+                act = i18n.t("Профиль гаммы: пресет недоступен")
     else:
         act = ACTIONS.get(kind, "—")
     if kind in UNAVAILABLE_ACTIONS:
@@ -385,6 +421,7 @@ def update_env(env: dict) -> None:
     """
     if not isinstance(env, dict):
         return
+    _env["includes_procs"] = "procs" in env
     if "procs" in env:
         _env["procs"] = set(env.get("procs") or ())
     else:
@@ -406,6 +443,8 @@ def env_need(rules: list[dict] | None = None) -> set[str]:
             continue
         ttype = (rule.get("trigger") or {}).get("type")
         if ttype == "process_start":
+            if not (rule["trigger"].get("process") or "").strip():
+                continue  # пустой триггер не сработает, снимок и условия ему не нужны
             need.add("procs")
         elif ttype == "on_battery":
             need.add("on_ac")
@@ -437,9 +476,10 @@ class RuleEngine:
         self._last_check: datetime | None = None  # время прошлой проверки (расписание)
         self._primed = False
 
-    def prime(self, now: datetime | None = None) -> None:
+    def prime(self, now: datetime | None = None, *, watch_processes: bool = True) -> None:
         """Запомнить текущее состояние, чтобы не сработать на «уже запущено»."""
-        self._seen = self._running_processes()
+        self._watching = watch_processes
+        self._seen = self._running_processes() if watch_processes else set()
         self._on_ac = battery_on_ac()
         self._last_check = now or datetime.now()
         self._primed = True
@@ -447,7 +487,7 @@ class RuleEngine:
     @staticmethod
     def _running_processes() -> set[str]:
         """Процессы из фонового снимка, если он свежий (иначе — скан в текущем потоке)."""
-        if _env_fresh() and _env["procs"]:
+        if _env_fresh() and _env.get("includes_procs"):
             return set(_env["procs"])
         return scan_processes()
 
@@ -540,18 +580,22 @@ class RuleEngine:
         """
         now = now or datetime.now()
         if not self._primed:
-            self.prime(now)
+            self.prime(now, watch_processes=False)
         if not isinstance(rules, (list, tuple)):
             rules = []
         valid_rules = [rule for rule in rules if valid_rule(rule)]
         need = env_need(valid_rules)
         appeared: set[str] = set()
-        # seen примируем всегда, даже без правил на процессы: иначе новое правило
-        # на уже работающий процесс сработает мгновенно на первом же тике
-        running = self._running_processes()
+        # Первый снимок после включения — база, не событие запуска.
         if "procs" in need:
-            appeared = running - self._seen
-        self._seen = running
+            running = self._running_processes()
+            if self._watching:
+                appeared = running - self._seen
+            self._seen = running
+            self._watching = True
+        else:
+            self._watching = False
+            self._seen.clear()
         battery_transition = False
         if "on_ac" in need:
             now_ac = self._ac_state()

@@ -76,6 +76,34 @@ def test_rollback_shuts_down_the_shared_helper_once(
             clients[name].shutdown.assert_not_called()
 
 
+@pytest.mark.parametrize("written", [True, False])
+def test_exit_never_invents_a_gamma_ramp_when_capture_failed(monkeypatch, written):
+    import gd_helper
+    import gd_journal
+    import gd_metrics
+    import main
+
+    monkeypatch.setattr(gd_helper, "HelperClient", lambda: SimpleNamespace(has_session=lambda: False))
+    monkeypatch.setattr(gd_metrics, "stop", Mock())
+    journal = Mock()
+    monkeypatch.setattr(gd_journal, "record", journal)
+    color = main.GammaController()
+    write = Mock(return_value=True)
+    monkeypatch.setattr(color, "user32", SimpleNamespace(GetDC=lambda _: 1, ReleaseDC=lambda *_: True))
+    monkeypatch.setattr(color, "_read_from_hdc", lambda dc: None)
+    monkeypatch.setattr(color, "_set_on_hdc", write)
+    if written:
+        assert color.apply(1.17, 1.04)
+    write.reset_mock()
+    window = Mock(spec=main.MainWindow, config={"settings": {}}, _ddc=None, gamma_controller=color)
+    window._restore_before_shutdown.return_value = (True, "")
+    reply = main.MainWindow._cleanup_for_exit(window)
+    write.assert_not_called()
+    assert reply["ok"] is not written
+    assert bool(reply["errors"]) is written
+    assert journal.called is written
+
+
 @pytest.mark.parametrize("keep_gpu", [True, False])
 def test_shutdown_uses_saved_gpu_setting_without_gpu_page(monkeypatch, keep_gpu):
     import gd_helper

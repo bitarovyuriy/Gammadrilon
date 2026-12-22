@@ -88,7 +88,7 @@ def icon(name: str, size: int = 15, color: str = "#C4C4C4"):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
         f'fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" '
-        f'stroke-linejoin="round">{body}</svg>'
+        f'stroke-linejoin="round">{body.replace("currentColor", color)}</svg>'
     )
     renderer = QSvgRenderer(svg.encode("utf-8"))
     pm = QPixmap(size, size)
