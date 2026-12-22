@@ -27,6 +27,31 @@ def test_anonymize_hides_user_ip_and_mac():
     assert "<MAC>" in out
 
 
+def test_anonymize_hides_host_email_ipv6_paths_and_extra_roots(monkeypatch):
+    monkeypatch.setenv("USERNAME", "TestUser")
+    monkeypatch.setenv("USER", "TestUser")
+    monkeypatch.setenv("LOGNAME", "TestUser")
+    monkeypatch.setattr(gd_diagnose.platform, "node", lambda: "WS-TEST-42")
+    text = (
+        "TestUser C:\\Users\\TestUser\\AppData\\secret.txt "
+        "D:\\Personal\\zapret\\state.json WS-TEST-42 ivan@example.com "
+        "10.0.0.7 192.168.10.5 fe80::1 2001:db8::cafe 127.0.0.1 12:34:56"
+    )
+
+    out = gd_diagnose.anonymize(text, extra_roots=[r"D:\Personal\zapret"])
+
+    assert "TestUser" not in out and "testuser" not in out.lower()
+    assert "WS-TEST-42" not in out
+    assert "ivan@example.com" not in out
+    for needle in ("10.0.0.7", "192.168.10.5", "fe80::1", "2001:db8::cafe"):
+        assert needle not in out
+    assert "C:\\Users\\TestUser" not in out and "<USERPROFILE>" in out
+    assert "D:\\Personal\\zapret" not in out and "<PATH>" in out
+    assert "<EMAIL>" in out and "<HOST>" in out
+    assert "127.0.0.1" in out, "локальный адрес — суть проверки"
+    assert "12:34:56" in out, "время не должно путаться с IPv6"
+
+
 def test_report_text_shows_status_marks():
     items = [
         {"key": "a", "title": "Первое", "status": gd_diagnose.OK, "detail": "всё хорошо", "action": ""},

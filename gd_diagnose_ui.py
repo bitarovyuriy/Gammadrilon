@@ -24,6 +24,8 @@ except Exception:  # noqa: BLE001
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
+    QCheckBox,
+    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -51,6 +53,62 @@ STATUS_COLOR = {
     gd_diagnose.FAIL: "#D65C5C",
     gd_diagnose.SKIP: "#8A8A8A",
 }
+
+
+def _fmt_size(size: int) -> str:
+    if size >= 1024 * 1024:
+        return i18n.t("{v0:.1f} МБ", v0=size / (1024 * 1024))
+    if size >= 1024:
+        return i18n.t("{v0:.0f} КБ", v0=size / 1024)
+    return i18n.t("{v0} Б", v0=size)
+
+
+class ArchivePreviewDialog(QDialog):
+    """Состав будущего архива: имена, размеры и что можно исключить."""
+
+    def __init__(self, plan, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(i18n.t("Состав архива"))
+        self._checks: dict[str, QCheckBox] = {}
+        lay = QVBoxLayout(self)
+        intro = QLabel(i18n.t(
+            "Перед сохранением проверьте состав. Имя пользователя, пути профиля, "
+            "адреса, почта и содержимое журналов обезличиваются."))
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        kinds = {"report": i18n.t("отчёт"), "log": i18n.t("лог"), "journal": i18n.t("журнал")}
+        for item in plan or []:
+            name = str(item.get("name") or "")
+            if not name:
+                continue
+            label = i18n.t("{v0} · {v1} · {v2} · {v3}",
+                           v0=name,
+                           v1=kinds.get(str(item.get("kind")), str(item.get("kind") or "")),
+                           v2=_fmt_size(int(item.get("size") or 0)),
+                           v3=i18n.t("обезличено"))
+            box = QCheckBox(label)
+            box.setChecked(True)
+            box.setEnabled(bool(item.get("optional")))
+            self._checks[name] = box
+            lay.addWidget(box)
+        note = QLabel(i18n.t("Отчёты обязательны; логи и журналы можно снять."))
+        note.setObjectName("Hint")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton(i18n.t("Отмена"))
+        cancel.setObjectName("Segment")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        save = QPushButton(i18n.t("Сохранить архив"))
+        save.setObjectName("PrimaryButton")
+        save.clicked.connect(self.accept)
+        row.addWidget(save)
+        lay.addLayout(row)
+
+    def selected_names(self) -> set[str]:
+        return {name for name, box in self._checks.items() if box.isChecked()}
 
 
 def _result_error(result) -> str | None:
@@ -202,15 +260,42 @@ class DiagnoseWidget(QWidget):
         self.lbl_status.setText(i18n.t("Отчёт сохранён: {v0}", v0=path))
 
     def save_archive(self):
-        """Диагностика + журналы одним zip: фоном, файл рядом с логами."""
+        """Сначала показать состав архива, потом сохранять zip."""
         import gd_support
 
         if gd_bg.is_running(getattr(self, "_archive_worker", None)):
             return
         self.btn_archive.setEnabled(False)
+        self.lbl_status.setText(i18n.t("Готовлю состав архива…"))
+
+        def job():
+            try:
+                return {"ok": True, "plan": gd_support.preview(self._items or None)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+        self._archive_worker = gd_bg.submit(job, self._archive_preview_done, parent=self)
+
+    def _archive_preview_done(self, result) -> None:
+        plan = result.get("plan") if isinstance(result, dict) and result.get("ok") else None
+        if not plan:
+            self.btn_archive.setEnabled(True)
+            error = result.get("error") if isinstance(result, dict) else str(result)
+            self.lbl_status.setText(i18n.t("Архив не собрался: {v0}", v0=error or "?"))
+            return
+        dialog = ArchivePreviewDialog(plan, parent=self)
+        accepted = dialog.exec_() == QDialog.Accepted
+        included = dialog.selected_names()
+        dialog.deleteLater()
+        if not accepted:
+            self.btn_archive.setEnabled(True)
+            self.lbl_status.setText(i18n.t("Сборка архива отменена."))
+            return
+        import gd_support
+
         self.lbl_status.setText(i18n.t("Собираю архив…"))
         self._archive_worker = gd_bg.submit(
-            lambda: gd_support.build(items=self._items or None),
+            lambda: gd_support.build(items=self._items or None, include=included),
             self._archive_done, parent=self)
 
     def _archive_done(self, result):

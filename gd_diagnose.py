@@ -346,20 +346,89 @@ def checks() -> list[dict]:
 _USER = os.environ.get("USERNAME") or ""
 _IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _MAC = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
+_IPV6_FULL = re.compile(r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![0-9a-f:])")
+_IPV6_COMPRESSED = re.compile(
+    r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?![0-9a-f:])")
+_EMAIL = re.compile(r"(?i)\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+_USERS_PATH = re.compile(r"(?i)\b[a-z]:[\\/]users[\\/][^\s\"'<>|;]+")
+_ENV_PROFILE = re.compile(r"(?i)%userprofile%")
 
 
-def anonymize(text: str) -> str:
-    """Убрать из отчёта имя пользователя, IP и MAC.
+def _user_tokens() -> list[str]:
+    names: list[str] = []
+    for key in ("USERNAME", "USER", "LOGNAME"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            names.append(value)
+    try:
+        names.append(Path.home().name)
+    except Exception:  # noqa: BLE001
+        pass
+    seen: set[str] = set()
+    result = []
+    for name in sorted(names, key=len, reverse=True):
+        folded = name.casefold()
+        if name and folded not in seen:
+            seen.add(folded)
+            result.append(name)
+    return result
 
-    127.0.0.1 оставляем: это не адрес человека, а смысл проверки («локальный
-    прокси слушает»). Остальные адреса и физические адреса вырезаем.
+
+def _redact_token(text: str, token: str, marker: str) -> str:
+    if not token:
+        return text
+    if len(token) < 2:
+        return text.replace(token, marker)
+    return re.sub(re.escape(token), marker, text, flags=re.IGNORECASE)
+
+
+def anonymize(text: str, extra_roots: tuple[str, ...] | list[str] = ()) -> str:
+    """Убрать из отчёта/логов имена, пути, адреса и почту.
+
+    127.0.0.1 и ``::1`` оставляем: это смысл проверки («локальный прокси
+    слушает»), а не адрес человека. ``extra_roots`` — известные папки
+    приложения/профиля: они заменяются на <PATH> раньше более общих корней.
     """
-    if _USER:
-        text = text.replace(_USER, "<USER>")
-    text = text.replace(str(Path.home()), "<HOME>")
-    text = _MAC.sub("<MAC>", text)
-    text = _IPV4.sub(lambda m: m.group(0) if m.group(0).startswith("127.") else "<IP>", text)
-    return text
+    if not isinstance(text, str):
+        return text
+    out = text
+    roots: list[tuple[str, str]] = []
+    try:
+        home = str(Path.home())
+    except Exception:  # noqa: BLE001
+        home = ""
+    if home:
+        roots.append((home, "<HOME>"))
+    for raw in extra_roots or ():
+        root = str(raw or "").strip().rstrip("\\/")
+        if len(root) >= 3:
+            roots.append((root, "<PATH>"))
+    seen_roots: set[tuple[str, str]] = set()
+    for root, marker in sorted(roots, key=lambda pair: len(pair[0]), reverse=True):
+        key = (root.casefold(), marker)
+        if key in seen_roots:
+            continue
+        seen_roots.add(key)
+        variants = {root, root.replace("\\", "/"), root.replace("/", "\\")}
+        for variant in sorted(variants, key=len, reverse=True):
+            out = re.sub(re.escape(variant), marker, out, flags=re.IGNORECASE)
+
+    out = _EMAIL.sub("<EMAIL>", out)
+    out = _ENV_PROFILE.sub("<USERPROFILE>", out)
+    out = _USERS_PATH.sub("<USERPROFILE>", out)
+    for token in _user_tokens():
+        out = _redact_token(out, token, "<USER>")
+    try:
+        host = platform.node().strip()
+    except Exception:  # noqa: BLE001
+        host = ""
+    if len(host) >= 3 and host.casefold() != "localhost":
+        out = _redact_token(out, host, "<HOST>")
+    out = _MAC.sub("<MAC>", out)
+    out = _IPV4.sub(lambda m: m.group(0) if m.group(0).startswith("127.") else "<IP>", out)
+    out = _IPV6_FULL.sub("<IP>", out)
+    out = _IPV6_COMPRESSED.sub("<IP>", out)
+    return out
 
 
 def report_text(items: list[dict] | None = None, ascii_only: bool = False) -> str:

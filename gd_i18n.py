@@ -2587,4 +2587,17 @@ DIRECT: dict[str, str] = {
     "YouTube WS: {v0} — применится при следующем запуске.":
         "YouTube WS: {v0} — will apply on the next start.",
     "YouTube WS: {v0}": "YouTube WS: {v0}",
+    # --- предпросмотр архива диагностики ---
+    "Состав архива": "Archive contents",
+    "Перед сохранением проверьте состав. Имя пользователя, пути профиля, адреса, почта и содержимое журналов обезличиваются.":
+        "Review the contents before saving. User name, profile paths, addresses, email and log contents are redacted.",
+    "отчёт": "report",
+    "лог": "log",
+    "журнал": "journal",
+    "обезличено": "redacted",
+    "Отчёты обязательны; логи и журналы можно снять.":
+        "Reports are required; logs and journals can be unchecked.",
+    "Сохранить архив": "Save archive",
+    "Готовлю состав архива…": "Preparing archive contents…",
+    "Сборка архива отменена.": "Archive creation cancelled.",
 }
